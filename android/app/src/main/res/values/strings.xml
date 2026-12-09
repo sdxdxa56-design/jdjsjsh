@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">نَسَق دِك | NasaqDeck</string>
+    <string name="accessibility_lock_label">نَسَق دِك — قفل الشاشة بعد مؤقت الفيديو</string>
+    <string name="device_admin_label">نَسَق دِك — صلاحية القفل التلقائي (للإصدارات القديمة)</string>
+    <string name="device_admin_desc">يسمح لتطبيق نَسَق دِك بإغلاق الشاشة تلقائياً عند انتهاء مؤقت مشاهدة الفيديو.</string>
+</resources>

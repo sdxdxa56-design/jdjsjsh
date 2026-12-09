@@ -1,0 +1,323 @@
+package app.nasaqdeck.android.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.nasaqdeck.android.alarm.TaskAlarmScheduler
+import app.nasaqdeck.android.data.NasaqStorage
+import app.nasaqdeck.android.data.ResumeCheckpoint
+import app.nasaqdeck.android.data.TaggedScreenshotItem
+import app.nasaqdeck.android.service.FloatingTimerService
+import app.nasaqdeck.android.service.ScreenshotDeleteWorker
+import app.nasaqdeck.android.ui.theme.*
+import java.util.UUID
+
+@Composable
+fun ShortcutsAndExitScreen(onResumeCheckpoint: (ResumeCheckpoint) -> Unit) {
+    val context = LocalContext.current
+    val checkpoint = remember { NasaqStorage.loadCheckpoint(context) }
+    var replies by remember { mutableStateOf(NasaqStorage.loadQuickReplies(context)) }
+    var customReply by remember { mutableStateOf("") }
+    var feedbackMsg by remember { mutableStateOf<String?>(null) }
+
+    var screenshots by remember { mutableStateOf(NasaqStorage.loadTaggedScreenshots(context)) }
+    var pendingScreenshotUri by remember { mutableStateOf<Uri?>(null) }
+    var screenshotTag by remember { mutableStateOf("فاتورة مؤقتة") }
+    var deleteMinutes by remember { mutableIntStateOf(60) }
+
+    var overlayMinutes by remember { mutableStateOf("25") }
+    var exitCallerName by remember { mutableStateOf("مكالمة عمل عاجلة") }
+    var exitDelaySeconds by remember { mutableIntStateOf(30) }
+
+    val excuses = remember {
+        listOf(
+            "عذراً للمقاطعة، وصلني اتصال مهم من العمل ويجب أن أرد الآن.",
+            "أستأذنكم لدقائق، لدي التزام عائلي طارئ سأتابعه وأعود لكم.",
+            "وصل مندوب الشحنة عند الباب، أحتاج للخروج لاستلامها سريعاً."
+        )
+    }
+
+    val screenshotPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) pendingScreenshotUri = uri
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // 4a. Resume Last Point
+        item {
+            Spacer(Modifier.height(6.dp))
+            Card(colors = CardDefaults.cardColors(containerColor = NasaqSurface), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.History, null, tint = NasaqTeal)
+                        Spacer(Modifier.width(8.dp))
+                        Text("إعادة فتح آخر نقطة توقف", fontWeight = FontWeight.Bold)
+                    }
+                    if (checkpoint != null) {
+                        Text(
+                            "آخر نشاط: ${checkpoint.title} (${if (checkpoint.type == "pdf") "صفحة ${checkpoint.pageIndex + 1}" else checkpoint.type})",
+                            color = NasaqGold,
+                            fontSize = 13.sp
+                        )
+                        Button(onClick = { onResumeCheckpoint(checkpoint) }, modifier = Modifier.fillMaxWidth()) {
+                            Text("متابعة فورية من حيث توقفت")
+                        }
+                    } else {
+                        Text("افتح فيديو أو كتاب PDF ليظهر اختصار المتابعة المباشرة هنا.", color = NasaqMuted, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // 4d. Floating Mini Timer
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = NasaqSurface), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.PictureInPictureAlt, null, tint = NasaqTeal)
+                        Spacer(Modifier.width(8.dp))
+                        Text("مؤقت عائم فوق أي تطبيق", fontWeight = FontWeight.Bold)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = overlayMinutes,
+                            onValueChange = { overlayMinutes = it.filter(Char::isDigit).take(3) },
+                            label = { Text("الدقائق") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            Uri.parse("package:${context.packageName}")
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                } else {
+                                    val mins = overlayMinutes.toIntOrNull()?.coerceIn(1, 240) ?: 25
+                                    val svc = Intent(context, FloatingTimerService::class.java).putExtra(
+                                        FloatingTimerService.EXTRA_MINUTES,
+                                        mins
+                                    )
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        context.startForegroundService(svc)
+                                    } else {
+                                        context.startService(svc)
+                                    }
+                                    feedbackMsg = "تم تشغيل المؤقت العائم فوق التطبيقات ($mins دقيقة)."
+                                }
+                            }
+                        ) {
+                            Text("تشغيل")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val stop = Intent(context, FloatingTimerService::class.java).apply {
+                                    action = FloatingTimerService.ACTION_STOP
+                                }
+                                context.startService(stop)
+                            }
+                        ) {
+                            Text("إيقاف")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4b. Instant Screenshot Tagging & Auto-Delete
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = NasaqSurface), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Screenshot, null, tint = NasaqGold)
+                        Spacer(Modifier.width(8.dp))
+                        Text("تسمية وترتيب لقطات الشاشة وحذفها تلقائياً", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(onClick = { screenshotPicker.launch("image/*") }, modifier = Modifier.fillMaxWidth()) {
+                        Text(pendingScreenshotUri?.lastPathSegment ?: "اختيار لقطة شاشة للوسم والجدولة")
+                    }
+                    OutlinedTextField(
+                        value = screenshotTag,
+                        onValueChange = { screenshotTag = it },
+                        label = { Text("الوسم / الاسم") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(60 to "ساعة", 1440 to "24 ساعة", 10080 to "أسبوع").forEach { (mins, lbl) ->
+                            FilterChip(
+                                selected = deleteMinutes == mins,
+                                onClick = { deleteMinutes = mins },
+                                label = { Text("حذف بعد $lbl", fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    Button(
+                        enabled = pendingScreenshotUri != null,
+                        onClick = {
+                            val uri = pendingScreenshotUri ?: return@Button
+                            val id = UUID.randomUUID().toString()
+                            val deleteAt = System.currentTimeMillis() + deleteMinutes * 60_000L
+                            val item = TaggedScreenshotItem(id, uri.toString(), screenshotTag.ifBlank { "لقطة" }, deleteAt)
+                            val updated = listOf(item) + screenshots
+                            screenshots = updated
+                            NasaqStorage.saveTaggedScreenshots(context, updated)
+                            ScreenshotDeleteWorker.scheduleDeletion(context, id, uri.toString(), deleteMinutes.toLong())
+                            pendingScreenshotUri = null
+                            feedbackMsg = "تم وسم اللقطة وجدولة حذفها تلقائياً."
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("حفظ الوسم وجدولة الحذف")
+                    }
+                }
+            }
+        }
+
+        // 4c. Quick Replies
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = NasaqSurface), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Reply, null, tint = NasaqTeal)
+                        Spacer(Modifier.width(8.dp))
+                        Text("إرسال رد سريع جاهز", fontWeight = FontWeight.Bold)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = customReply,
+                            onValueChange = { customReply = it },
+                            label = { Text("إضافة قالب رد جديد") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                if (customReply.isNotBlank()) {
+                                    val updated = listOf(customReply.trim()) + replies
+                                    replies = updated
+                                    NasaqStorage.saveQuickReplies(context, updated)
+                                    customReply = ""
+                                }
+                            }
+                        ) { Text("إضافة") }
+                    }
+                }
+            }
+        }
+
+        items(replies) { reply ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(reply, modifier = Modifier.weight(1f), fontSize = 13.sp)
+                IconButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Quick Reply", reply))
+                        feedbackMsg = "تم نسخ الرد السريع."
+                    }
+                ) { Icon(Icons.Default.ContentCopy, "نسخ", tint = NasaqTeal) }
+                IconButton(
+                    onClick = {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, reply)
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "إرسال الرد السريع"))
+                    }
+                ) { Icon(Icons.Default.Share, "إرسال", tint = NasaqGold) }
+            }
+        }
+
+        // 5. Graceful Exit ("الانسحاب الأنيق")
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = NasaqSurface), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.PhoneCallback, null, tint = NasaqGold)
+                        Spacer(Modifier.width(8.dp))
+                        Text("مؤقت «الانسحاب الأنيق»", fontWeight = FontWeight.Bold)
+                    }
+                    excuses.forEach { ex ->
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Excuse", ex))
+                                feedbackMsg = "تم نسخ الذريعة المهذبة للحافظة."
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(ex, fontSize = 12.sp)
+                        }
+                    }
+                    OutlinedTextField(
+                        value = exitCallerName,
+                        onValueChange = { exitCallerName = it },
+                        label = { Text("اسم المتصل الوهمي على الشاشة") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(10 to "10 ثوانٍ", 120 to "دقيقتين", 300 to "5 دقائق").forEach { (sec, lbl) ->
+                            FilterChip(
+                                selected = exitDelaySeconds == sec,
+                                onClick = { exitDelaySeconds = sec },
+                                label = { Text(lbl, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            TaskAlarmScheduler.scheduleGracefulExitCall(
+                                context,
+                                exitCallerName.ifBlank { "مكالمة عمل" },
+                                exitDelaySeconds
+                            )
+                            feedbackMsg = "سيصلك رنين مكالمة انسحاب بعد $exitDelaySeconds ثانية."
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("ضبط مؤقت الانسحاب الأنيق")
+                    }
+                }
+            }
+        }
+
+        feedbackMsg?.let { msg ->
+            item { Text(msg, color = NasaqTeal, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+        }
+
+        item { Spacer(Modifier.height(20.dp)) }
+    }
+}

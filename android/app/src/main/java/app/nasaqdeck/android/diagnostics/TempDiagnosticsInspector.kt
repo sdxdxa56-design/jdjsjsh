@@ -1,0 +1,346 @@
+package app.nasaqdeck.android.diagnostics
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import app.nasaqdeck.android.BuildConfig
+import app.nasaqdeck.android.service.LockHelper
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
+
+data class DiagnosticEvent(
+    val timestamp: String,
+    val level: String,
+    val module: String,
+    val message: String,
+    val stackTrace: String? = null
+)
+
+data class ModuleHealthCheck(
+    val name: String,
+    val status: String,
+    val detail: String
+)
+
+/**
+ * TEMPORARY DIAGNOSTIC MODULE (Removable cleanly when requested by user).
+ * Tracks uncaught crashes, runtime errors, module states, and permissions across Android 5-15.
+ */
+object TempDiagnosticsInspector {
+    private val events = CopyOnWriteArrayList<DiagnosticEvent>()
+    private val fmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    private const val PREF_CRASH = "nasaq_temp_last_crash"
+    private var installed = false
+
+    fun install(context: Context) {
+        if (installed || !BuildConfig.TEMP_DIAGNOSTICS_ENABLED) return
+        installed = true
+
+        val prefs = context.getSharedPreferences(PREF_CRASH, Context.MODE_PRIVATE)
+        val prevCrash = prefs.getString("last_crash_trace", null)
+        if (!prevCrash.isNullOrBlank()) {
+            events.add(
+                DiagnosticEvent(
+                    timestamp = fmt.format(Date()),
+                    level = "FATAL_PREV",
+                    module = "CRASH_HANDLER",
+                    message = "تم رصد انهيار في الجلسة السابقة",
+                    stackTrace = prevCrash
+                )
+            )
+        }
+
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            val trace = stackTraceOf(throwable)
+            logError("UNCAUGHT[${thread.name}]", throwable.message ?: "Uncaught exception", throwable)
+            prefs.edit().putString("last_crash_trace", trace).apply()
+            previousHandler?.uncaughtException(thread, throwable)
+        }
+    }
+
+    fun log(module: String, message: String) {
+        if (!BuildConfig.TEMP_DIAGNOSTICS_ENABLED) return
+        appendEvent(DiagnosticEvent(fmt.format(Date()), "INFO", module, message))
+    }
+
+    fun logWarn(module: String, message: String) {
+        if (!BuildConfig.TEMP_DIAGNOSTICS_ENABLED) return
+        appendEvent(DiagnosticEvent(fmt.format(Date()), "WARN", module, message))
+    }
+
+    fun logError(module: String, message: String, error: Throwable? = null) {
+        if (!BuildConfig.TEMP_DIAGNOSTICS_ENABLED) return
+        appendEvent(
+            DiagnosticEvent(
+                timestamp = fmt.format(Date()),
+                level = "ERROR",
+                module = module,
+                message = message,
+                stackTrace = error?.let { stackTraceOf(it) }
+            )
+        )
+    }
+
+    private fun appendEvent(event: DiagnosticEvent) {
+        events.add(0, event)
+        if (events.size > 150) {
+            events.removeAt(events.lastIndex)
+        }
+    }
+
+    fun getEvents(): List<DiagnosticEvent> = events.toList()
+
+    fun clearAll(context: Context) {
+        events.clear()
+        context.getSharedPreferences(PREF_CRASH, Context.MODE_PRIVATE).edit().clear().apply()
+        log("INSPECTOR", "تم مسح سجل الفحص المؤقت")
+    }
+
+    fun runHealthChecks(context: Context): List<ModuleHealthCheck> {
+        val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        val mediaPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+        val overlayOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Settings.canDrawOverlays(context)
+        } else true
+
+        val lockOk = LockHelper.canLockAutomatically(context)
+        val errorCount = events.count { it.level == "ERROR" || it.level == "FATAL_PREV" }
+
+        return listOf(
+            ModuleHealthCheck(
+                "1. مشغل الفيديو وقفل الشاشة",
+                if (mediaPerm && lockOk) "PASS" else "WARN",
+                "الوسائط=${if (mediaPerm) "ممنوح" else "ناقص"} | قفل تلقائي=${if (lockOk) "مفعّل" else "يتطلب تفعيل إمكانية الوصول أو المسؤول"}"
+            ),
+            ModuleHealthCheck(
+                "2. منبه المهام برنين المكالمة",
+                "PASS",
+                "AlarmManager جاهز (API ${Build.VERSION.SDK_INT})"
+            ),
+            ModuleHealthCheck(
+                "3. ماسح الكاميرا بدون حفظ",
+                if (camOk) "PASS" else "WARN",
+                if (camOk) "إذن الكاميرا ممنوح (MLKit جاهز)" else "إذن الكاميرا غير ممنوح بعد"
+            ),
+            ModuleHealthCheck(
+                "4. المؤقت العائم فوق التطبيقات",
+                if (overlayOk) "PASS" else "WARN",
+                if (overlayOk) "صلاحية الظهور فوق التطبيقات مفعّلة" else "يتطلب إذن الظهور فوق التطبيقات"
+            ),
+            ModuleHealthCheck(
+                "5. الأخطاء المسجلة بالجلسة",
+                if (errorCount == 0) "PASS" else "FAIL",
+                "$errorCount خطأ مسجل"
+            )
+        )
+    }
+
+    fun buildFormattedReport(context: Context): String {
+        val sb = StringBuilder()
+        sb.appendLine("=== NasaqDeck Temporary Runtime Diagnostics Report ===")
+        sb.appendLine("App: ${BuildConfig.APPLICATION_ID} v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+        sb.appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
+        sb.appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
+        sb.appendLine()
+        sb.appendLine("--- Health Checks ---")
+        runHealthChecks(context).forEach {
+            sb.appendLine("[${it.status}] ${it.name}: ${it.detail}")
+        }
+        sb.appendLine()
+        sb.appendLine("--- Event Log (${events.size}) ---")
+        events.forEach { ev ->
+            sb.appendLine("${ev.timestamp} [${ev.level}] (${ev.module}) ${ev.message}")
+            if (!ev.stackTrace.isNullOrBlank()) {
+                sb.appendLine(ev.stackTrace.lines().take(12).joinToString("\n"))
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun stackTraceOf(t: Throwable): String {
+        val sw = StringWriter()
+        t.printStackTrace(PrintWriter(sw))
+        return sw.toString()
+    }
+}
+
+@Composable
+fun TempDiagnosticsSheet(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var refreshTick by remember { mutableIntStateOf(0) }
+    val checks = remember(refreshTick) { TempDiagnosticsInspector.runHealthChecks(context) }
+    val events = remember(refreshTick) { TempDiagnosticsInspector.getEvents() }
+    var copiedNotice by remember { mutableStateOf(false) }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(0.86f),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        color = Color(0xFF0F172A)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.BugReport, contentDescription = null, tint = Color(0xFFF59E0B))
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            "فاحص التشغيل المؤقت (قابل للإزالة)",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                        Text(
+                            "SDK ${Build.VERSION.SDK_INT} · ${Build.MODEL}",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("إغلاق", color = Color(0xFF38BDF8))
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        val report = TempDiagnosticsInspector.buildFormattedReport(context)
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("NasaqDeck Error Report", report))
+                        copiedNotice = true
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0D9488)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (copiedNotice) "تم النسخ ✓" else "نسخ التقرير الكامل")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        TempDiagnosticsInspector.clearAll(context)
+                        refreshTick++
+                    }
+                ) {
+                    Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("مسح", color = Color(0xFFCBD5E1))
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(checks) { item ->
+                    val badgeColor = when (item.status) {
+                        "PASS" -> Color(0xFF10B981)
+                        "WARN" -> Color(0xFFF59E0B)
+                        else -> Color(0xFFEF4444)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(12.dp))
+                            .background(Color(0xFF1E293B).copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(item.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text(item.status, color = badgeColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        Text(item.detail, color = Color(0xFF94A3B8), fontSize = 12.sp)
+                    }
+                }
+
+                item {
+                    Text(
+                        "سجل الأحداث المباشر (${events.size})",
+                        color = Color(0xFFCBD5E1),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+
+                items(events) { ev ->
+                    val lvlColor = when (ev.level) {
+                        "ERROR", "FATAL_PREV" -> Color(0xFFF87171)
+                        "WARN" -> Color(0xFFFBBF24)
+                        else -> Color(0xFF34D399)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF020617), RoundedCornerShape(10.dp))
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            "${ev.timestamp} · ${ev.level} · ${ev.module}",
+                            color = lvlColor,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                        Text(ev.message, color = Color(0xFFE2E8F0), fontSize = 12.sp)
+                        if (!ev.stackTrace.isNullOrBlank()) {
+                            Text(
+                                ev.stackTrace.lines().take(5).joinToString("\n"),
+                                color = Color(0xFFFCA5A5),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

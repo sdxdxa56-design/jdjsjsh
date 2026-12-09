@@ -1,0 +1,5 @@
+-keep class app.nasaqdeck.android.** { *; }
+-dontwarn org.apache.fontbox.**
+-dontwarn com.tom_roush.pdfbox.**
+-keep class com.tom_roush.pdfbox.** { *; }
+-keep class com.google.mlkit.** { *; }

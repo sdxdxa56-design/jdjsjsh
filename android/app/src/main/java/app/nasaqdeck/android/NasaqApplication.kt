@@ -1,0 +1,64 @@
+package app.nasaqdeck.android
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.os.Build
+import androidx.multidex.MultiDexApplication
+import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+
+class NasaqApplication : MultiDexApplication() {
+    override fun onCreate() {
+        super.onCreate()
+        if (BuildConfig.TEMP_DIAGNOSTICS_ENABLED) {
+            TempDiagnosticsInspector.install(this)
+            TempDiagnosticsInspector.log("APP", "NasaqApplication initialized (SDK ${Build.VERSION.SDK_INT})")
+        }
+        runCatching {
+            PDFBoxResourceLoader.init(applicationContext)
+        }.onFailure { err ->
+            TempDiagnosticsInspector.logError("PDFBOX_INIT", "Failed to initialize PDFBoxResourceLoader", err)
+        }
+        createNotificationChannels()
+    }
+
+    private fun createNotificationChannels() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+            val alarmChannel = NotificationChannel(
+                CHANNEL_TASK_ALARM,
+                "منبه المهام والمكالمات",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "إشعارات المهام اليومية بملء الشاشة ونغمة الرنين"
+                enableVibration(true)
+            }
+
+            val timerChannel = NotificationChannel(
+                CHANNEL_OVERLAY_TIMER,
+                "المؤقت العائم ومؤقت الإغلاق",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "مؤقت المشاهدة والمؤقت العائم فوق التطبيقات"
+            }
+
+            val screenshotChannel = NotificationChannel(
+                CHANNEL_SCREENSHOT_TAG,
+                "منظم لقطات الشاشة الفوري",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "تنبيهات تسمية وجدولة حذف لقطات الشاشة"
+            }
+
+            nm.createNotificationChannels(listOf(alarmChannel, timerChannel, screenshotChannel))
+        }
+    }
+
+    companion object {
+        const val CHANNEL_TASK_ALARM = "nasaq_task_alarm_v1"
+        const val CHANNEL_OVERLAY_TIMER = "nasaq_overlay_timer_v1"
+        const val CHANNEL_SCREENSHOT_TAG = "nasaq_screenshot_tag_v1"
+    }
+}
