@@ -139,10 +139,8 @@ fun ShortcutsAndExitScreen(onResumeCheckpoint: (ResumeCheckpoint) -> Unit) {
                         }
                         OutlinedButton(
                             onClick = {
-                                val stop = Intent(context, FloatingTimerService::class.java).apply {
-                                    action = FloatingTimerService.ACTION_STOP
-                                }
-                                context.startService(stop)
+                                context.stopService(Intent(context, FloatingTimerService::class.java))
+                                feedbackMsg = "تم إيقاف المؤقت العائم."
                             }
                         ) {
                             Text("إيقاف")

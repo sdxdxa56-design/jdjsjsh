@@ -24,8 +24,36 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure Preinstalled Android SDK & Accept Licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "sdk.dir=$SDK_ROOT" > android/local.properties
+
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT/cmdline-tools/bin/sdkmanager" \
+            "$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager 2>/dev/null | head -n 1)"; do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found under $SDK_ROOT"
+            exit 1
+          fi
+
+          echo "Using preinstalled sdkmanager: $SDKMANAGER"
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-35" "build-tools;35.0.0" <<< $'y\ny\ny\ny\ny\n'
+          ls -la "$SDK_ROOT/licenses" || true
 
       - name: Generate legacy PNG mipmaps for API 21-25 & APKPure parser
         run: |
@@ -94,7 +122,7 @@ jobs:
 
       - name: Build Debug & Signed Release APKs
         run: |
-          gradle --project-dir android assembleDebug assembleRelease --no-daemon
+          gradle --project-dir android assembleDebug assembleRelease --no-daemon --stacktrace
 
       - name: Stage APK outputs
         run: |
@@ -114,6 +142,7 @@ jobs:
         with:
           tag_name: v1.0.0-build-${{ github.run_number }}
           name: NasaqDeck v1.0.0 (Build #${{ github.run_number }})
+          fail_on_unmatched_files: true
           body: |
             تم بناء حزمة **نَسَق دِك | NasaqDeck** (`app.nasaqdeck.android`) بنجاح.
             - متوافق مع أندرويد 5.0 إلى 15 (API 21 - API 35)

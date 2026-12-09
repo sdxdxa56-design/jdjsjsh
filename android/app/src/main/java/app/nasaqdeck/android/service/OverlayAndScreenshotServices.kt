@@ -3,6 +3,7 @@ package app.nasaqdeck.android.service
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.database.ContentObserver
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -19,6 +20,7 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.OneTimeWorkRequestBuilder
@@ -27,6 +29,7 @@ import androidx.work.WorkerParameters
 import app.nasaqdeck.android.NasaqApplication
 import app.nasaqdeck.android.data.NasaqStorage
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -47,7 +50,7 @@ class FloatingTimerService : Service() {
             }
             val min = remainingSeconds / 60
             val sec = remainingSeconds % 60
-            timerText?.text = String.format("%02d:%02d", min, sec)
+            timerText?.text = String.format(Locale.US, "%02d:%02d", min, sec)
             if (remainingSeconds == 0) {
                 timerText?.setTextColor(Color.parseColor("#F87171"))
             }
@@ -77,7 +80,10 @@ class FloatingTimerService : Service() {
             .setContentText("يظهر فوق التطبيقات لمتابعة وقتك")
             .setOngoing(true)
             .build()
-        startForeground(4041, notification)
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else 0
+        ServiceCompat.startForeground(this, 4041, notification, fgsType)
     }
 
     private fun showFloatingOverlay() {
@@ -236,7 +242,10 @@ class ScreenshotWatcherService : Service() {
             .setContentText("جاهز لوسم وجدولة حذف اللقطات المؤقتة")
             .setOngoing(true)
             .build()
-        startForeground(4042, notification)
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else 0
+        ServiceCompat.startForeground(this, 4042, notification, fgsType)
 
         if (observer == null) {
             observer = object : ContentObserver(Handler(Looper.getMainLooper())) {

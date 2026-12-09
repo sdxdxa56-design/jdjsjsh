@@ -43,6 +43,7 @@ import app.nasaqdeck.android.service.LockHelper
 import app.nasaqdeck.android.ui.theme.*
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 data class MediaEntry(val uri: Uri, val title: String, val isVideo: Boolean)
 
@@ -258,7 +259,7 @@ fun MediaGalleryScreen(initialVideoUri: String? = null, initialPositionMs: Long 
                             }
                             if (sleepTimerActive) {
                                 Text(
-                                    String.format("%02d:%02d", sleepSecondsRemaining / 60, sleepSecondsRemaining % 60),
+                                    String.format(Locale.US, "%02d:%02d", sleepSecondsRemaining / 60, sleepSecondsRemaining % 60),
                                     color = NasaqTeal,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 18.sp

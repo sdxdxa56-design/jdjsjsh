@@ -37,10 +37,25 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
 import app.nasaqdeck.android.NasaqApplication
-import app.nasaqdeck.android.R
 import app.nasaqdeck.android.data.DailyTaskItem
 import app.nasaqdeck.android.data.NasaqStorage
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+
+private fun pendingUpdateFlags(): Int {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    } else {
+        PendingIntent.FLAG_UPDATE_CURRENT
+    }
+}
+
+private fun pendingNoCreateFlags(): Int {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+    } else {
+        PendingIntent.FLAG_NO_CREATE
+    }
+}
 
 object TaskAlarmScheduler {
     fun scheduleTask(context: Context, task: DailyTaskItem) {
@@ -56,7 +71,7 @@ object TaskAlarmScheduler {
             context,
             task.id.hashCode(),
             intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            pendingUpdateFlags()
         )
 
         runCatching {
@@ -88,7 +103,7 @@ object TaskAlarmScheduler {
             context,
             taskId.hashCode(),
             intent,
-            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            pendingNoCreateFlags()
         )
         if (pi != null) am.cancel(pi)
     }
@@ -106,12 +121,26 @@ object TaskAlarmScheduler {
             context,
             889911,
             intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            pendingUpdateFlags()
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-        } else {
-            am.setExact(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        runCatching {
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                    if (am.canScheduleExactAlarms()) {
+                        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                    } else {
+                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                    }
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.M -> {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                }
+                else -> {
+                    am.setExact(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                }
+            }
+        }.onFailure { err ->
+            TempDiagnosticsInspector.logError("GRACEFUL_EXIT", "Failed scheduling graceful exit alarm", err)
         }
     }
 }
@@ -136,7 +165,7 @@ class TaskAlarmReceiver : BroadcastReceiver() {
             context,
             taskId.hashCode(),
             fullScreenIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            pendingUpdateFlags()
         )
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
