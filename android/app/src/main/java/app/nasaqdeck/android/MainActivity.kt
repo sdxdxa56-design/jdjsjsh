@@ -46,6 +46,11 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 actions = {
+                                    TextButton(onClick = { selectedTab = 5 }) {
+                                        Icon(Icons.Default.Wifi, null, tint = NasaqTeal, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("الشبكة", color = NasaqTeal, fontSize = 12.sp)
+                                    }
                                     if (BuildConfig.TEMP_DIAGNOSTICS_ENABLED) {
                                         TextButton(onClick = { showDiagnostics = true }) {
                                             Icon(Icons.Default.BugReport, null, tint = NasaqGold, modifier = Modifier.size(18.dp))
@@ -103,12 +108,14 @@ class MainActivity : ComponentActivity() {
                                             "pdf" -> 4
                                             else -> 3
                                         }
-                                    }
+                                    },
+                                    onOpenMikrotikPortal = { selectedTab = 5 }
                                 )
                                 4 -> PdfVoiceReaderScreen(
                                     initialPdfUri = resumeTarget?.takeIf { it.type == "pdf" }?.uriString,
                                     initialPage = resumeTarget?.takeIf { it.type == "pdf" }?.pageIndex ?: 0
                                 )
+                                5 -> MikrotikPortalScreen(onBack = { selectedTab = 3 })
                             }
                         }
 

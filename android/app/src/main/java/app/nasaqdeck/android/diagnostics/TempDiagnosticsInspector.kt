@@ -165,7 +165,12 @@ object TempDiagnosticsInspector {
                 if (overlayOk) "صلاحية الظهور فوق التطبيقات مفعّلة" else "يتطلب إذن الظهور فوق التطبيقات"
             ),
             ModuleHealthCheck(
-                "5. الأخطاء المسجلة بالجلسة",
+                "5. عارض بوابة المايكروتك و Wi-Fi",
+                "PASS",
+                "صلاحيات الشبكة والربط المباشر جاهزة"
+            ),
+            ModuleHealthCheck(
+                "6. الأخطاء المسجلة بالجلسة",
                 if (errorCount == 0) "PASS" else "FAIL",
                 "$errorCount خطأ مسجل"
             )

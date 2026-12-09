@@ -34,7 +34,10 @@ import app.nasaqdeck.android.ui.theme.*
 import java.util.UUID
 
 @Composable
-fun ShortcutsAndExitScreen(onResumeCheckpoint: (ResumeCheckpoint) -> Unit) {
+fun ShortcutsAndExitScreen(
+    onResumeCheckpoint: (ResumeCheckpoint) -> Unit,
+    onOpenMikrotikPortal: () -> Unit = {}
+) {
     val context = LocalContext.current
     val checkpoint = remember { NasaqStorage.loadCheckpoint(context) }
     var replies by remember { mutableStateOf(NasaqStorage.loadQuickReplies(context)) }
@@ -68,9 +71,30 @@ fun ShortcutsAndExitScreen(onResumeCheckpoint: (ResumeCheckpoint) -> Unit) {
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 4a. Resume Last Point
+        // MikroTik / Wi-Fi Login Fixer Card
         item {
             Spacer(Modifier.height(6.dp))
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF0E2936)), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Wifi, null, tint = NasaqGold)
+                        Spacer(Modifier.width(8.dp))
+                        Text("حل صفحة تسجيل دخول شبكات المايكروتك (الكروت)", fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        "يعالج مشكلة الشاشة البيضاء والروبوت الأخضر عبر ربط الواي فاي مباشرة وكشف بوابة الكرت.",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 12.sp
+                    )
+                    Button(onClick = onOpenMikrotikPortal, modifier = Modifier.fillMaxWidth()) {
+                        Text("فتح صفحة تسجيل دخول الواي فاي الآن")
+                    }
+                }
+            }
+        }
+
+        // 4a. Resume Last Point
+        item {
             Card(colors = CardDefaults.cardColors(containerColor = NasaqSurface), shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
