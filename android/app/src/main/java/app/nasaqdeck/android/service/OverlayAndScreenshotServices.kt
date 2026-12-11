@@ -39,9 +39,12 @@ class FloatingTimerService : Service() {
     private var windowManager: WindowManager? = null
     private var rootView: LinearLayout? = null
     private var timerText: TextView? = null
+    private var lockBadge: TextView? = null
     private val handler = Handler(Looper.getMainLooper())
     private var remainingSeconds = 1800
     private var paused = false
+    private var autoLockOnFinish = false
+    private var completedHandled = false
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -51,8 +54,18 @@ class FloatingTimerService : Service() {
             val min = remainingSeconds / 60
             val sec = remainingSeconds % 60
             timerText?.text = String.format(Locale.US, "%02d:%02d", min, sec)
-            if (remainingSeconds == 0) {
+            if (remainingSeconds == 0 && !completedHandled) {
+                completedHandled = true
                 timerText?.setTextColor(Color.parseColor("#F87171"))
+                if (autoLockOnFinish) {
+                    val locked = LockHelper.lockPhoneNow(applicationContext)
+                    TempDiagnosticsInspector.log(
+                        "FLOATING_LOCK",
+                        "Floating timer finished -> lockPhoneNow=$locked"
+                    )
+                    stopSelf()
+                    return
+                }
             }
             handler.postDelayed(this, 1000L)
         }
@@ -66,17 +79,30 @@ class FloatingTimerService : Service() {
             return START_NOT_STICKY
         }
         remainingSeconds = (intent?.getIntExtra(EXTRA_MINUTES, 25) ?: 25) * 60
+        autoLockOnFinish = intent?.getBooleanExtra(EXTRA_AUTO_LOCK, false) ?: false
+        completedHandled = false
+        paused = false
         startForegroundCompat()
         showFloatingOverlay()
+        refreshLockBadge()
         handler.removeCallbacks(ticker)
         handler.post(ticker)
         return START_STICKY
     }
 
+    private fun refreshLockBadge() {
+        lockBadge?.apply {
+            text = if (autoLockOnFinish) "  🔒 قفل" else "  ⏱ تنبيه"
+            setTextColor(Color.parseColor(if (autoLockOnFinish) "#E8C988" else "#94A3B8"))
+        }
+    }
+
     private fun startForegroundCompat() {
         val notification = NotificationCompat.Builder(this, NasaqApplication.CHANNEL_OVERLAY_TIMER)
             .setSmallIcon(android.R.drawable.ic_menu_recent_history)
-            .setContentTitle("المؤقت العائم نشط")
+            .setContentTitle(
+                if (autoLockOnFinish) "المؤقت العائم (سيُقفل الهاتف تلقائياً)" else "المؤقت العائم نشط"
+            )
             .setContentText("يظهر فوق التطبيقات لمتابعة وقتك")
             .setOngoing(true)
             .build()
@@ -110,15 +136,15 @@ class FloatingTimerService : Service() {
         }
 
         val bg = GradientDrawable().apply {
-            setColor(Color.parseColor("#E60F172A"))
-            cornerRadius = 40f
+            setColor(Color.parseColor("#EB0F172A"))
+            cornerRadius = 42f
             setStroke(2, Color.parseColor("#14B8A6"))
         }
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = bg
-            setPadding(28, 16, 28, 16)
+            setPadding(26, 14, 26, 14)
             gravity = Gravity.CENTER_VERTICAL
         }
 
@@ -126,6 +152,26 @@ class FloatingTimerService : Service() {
             text = "25:00"
             setTextColor(Color.parseColor("#5EEAD4"))
             textSize = 15f
+        }
+        val lockTv = TextView(this).apply {
+            text = if (autoLockOnFinish) "  🔒 قفل" else "  ⏱ تنبيه"
+            setTextColor(Color.parseColor(if (autoLockOnFinish) "#E8C988" else "#94A3B8"))
+            textSize = 12f
+            setOnClickListener {
+                autoLockOnFinish = !autoLockOnFinish
+                refreshLockBadge()
+                TempDiagnosticsInspector.log("FLOATING_TIMER", "Auto-lock toggled to $autoLockOnFinish")
+            }
+        }
+        val plusBtn = TextView(this).apply {
+            text = "  +5د"
+            setTextColor(Color.parseColor("#38BDF8"))
+            textSize = 12f
+            setOnClickListener {
+                remainingSeconds += 300
+                completedHandled = false
+                timerText?.setTextColor(Color.parseColor("#5EEAD4"))
+            }
         }
         val closeBtn = TextView(this).apply {
             text = "  ✕"
@@ -135,6 +181,8 @@ class FloatingTimerService : Service() {
         }
 
         container.addView(tv)
+        container.addView(lockTv)
+        container.addView(plusBtn)
         container.addView(closeBtn)
 
         var initialX = 0
@@ -174,7 +222,11 @@ class FloatingTimerService : Service() {
             windowManager?.addView(container, params)
             rootView = container
             timerText = tv
-            TempDiagnosticsInspector.log("FLOATING_TIMER", "Floating overlay window attached")
+            lockBadge = lockTv
+            TempDiagnosticsInspector.log(
+                "FLOATING_TIMER",
+                "Floating overlay attached (autoLock=$autoLockOnFinish, min=${remainingSeconds / 60})"
+            )
         }.onFailure { err ->
             TempDiagnosticsInspector.logError("FLOATING_TIMER", "Failed attaching floating overlay", err)
             stopSelf()
@@ -190,6 +242,7 @@ class FloatingTimerService : Service() {
 
     companion object {
         const val EXTRA_MINUTES = "extra_minutes"
+        const val EXTRA_AUTO_LOCK = "extra_auto_lock"
         const val ACTION_STOP = "app.nasaqdeck.STOP_FLOATING_TIMER"
     }
 }

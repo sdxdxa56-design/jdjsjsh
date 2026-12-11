@@ -29,6 +29,7 @@ import app.nasaqdeck.android.data.NasaqStorage
 import app.nasaqdeck.android.data.ResumeCheckpoint
 import app.nasaqdeck.android.data.TaggedScreenshotItem
 import app.nasaqdeck.android.service.FloatingTimerService
+import app.nasaqdeck.android.service.LockHelper
 import app.nasaqdeck.android.service.ScreenshotDeleteWorker
 import app.nasaqdeck.android.ui.theme.*
 import java.util.UUID
@@ -36,7 +37,8 @@ import java.util.UUID
 @Composable
 fun ShortcutsAndExitScreen(
     onResumeCheckpoint: (ResumeCheckpoint) -> Unit,
-    onOpenMikrotikPortal: () -> Unit = {}
+    onOpenMikrotikPortal: () -> Unit = {},
+    onOpenStandaloneModules: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val checkpoint = remember { NasaqStorage.loadCheckpoint(context) }
@@ -50,6 +52,7 @@ fun ShortcutsAndExitScreen(
     var deleteMinutes by remember { mutableIntStateOf(60) }
 
     var overlayMinutes by remember { mutableStateOf("25") }
+    var overlayAutoLock by remember { mutableStateOf(true) }
     var exitCallerName by remember { mutableStateOf("مكالمة عمل عاجلة") }
     var exitDelaySeconds by remember { mutableIntStateOf(30) }
 
@@ -93,6 +96,27 @@ fun ShortcutsAndExitScreen(
             }
         }
 
+        // Standalone Modules / Separate Apps Splitter Card
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2238)), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Apps, null, tint = NasaqTeal)
+                        Spacer(Modifier.width(8.dp))
+                        Text("تقسيم الميزات كتطبيقات مستقلة (APK + أيقونات)", fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        "ثبّت أي أداة (مثل المؤقت العائم أو قارئ PDF) كتطبيق منفصل باسمه على الشاشة أو حمّل له APK مستقل.",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 12.sp
+                    )
+                    Button(onClick = onOpenStandaloneModules, modifier = Modifier.fillMaxWidth()) {
+                        Text("فتح قائمة التطبيقات المستقلة")
+                    }
+                }
+            }
+        }
+
         // 4a. Resume Last Point
         item {
             Card(colors = CardDefaults.cardColors(containerColor = NasaqSurface), shape = RoundedCornerShape(18.dp)) {
@@ -118,14 +142,38 @@ fun ShortcutsAndExitScreen(
             }
         }
 
-        // 4d. Floating Mini Timer
+        // 4d. Floating Mini Timer + Auto-Lock Screen
         item {
             Card(colors = CardDefaults.cardColors(containerColor = NasaqSurface), shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.PictureInPictureAlt, null, tint = NasaqTeal)
                         Spacer(Modifier.width(8.dp))
-                        Text("مؤقت عائم فوق أي تطبيق", fontWeight = FontWeight.Bold)
+                        Text("المؤقت العائم مع قفل وإطفاء الشاشة تلقائياً", fontWeight = FontWeight.Bold)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("5", "15", "30", "60").forEach { m ->
+                            OutlinedButton(
+                                onClick = { overlayMinutes = m },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("${m}د", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("إغلاق وقفل الهاتف تلقائياً عند انتهاء الوقت", fontSize = 12.sp, color = NasaqGold)
+                        Switch(checked = overlayAutoLock, onCheckedChange = { overlayAutoLock = it })
+                    }
+                    if (overlayAutoLock && !LockHelper.canLockAutomatically(context)) {
+                        TextButton(onClick = { LockHelper.openLockPermissionSettings(context) }) {
+                            Text("تفعيل صلاحية قفل الشاشة التلقائي من الإعدادات", color = Color(0xFFFBBF24), fontSize = 12.sp)
+                        }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
@@ -145,17 +193,20 @@ fun ShortcutsAndExitScreen(
                                         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     )
                                 } else {
-                                    val mins = overlayMinutes.toIntOrNull()?.coerceIn(1, 240) ?: 25
-                                    val svc = Intent(context, FloatingTimerService::class.java).putExtra(
-                                        FloatingTimerService.EXTRA_MINUTES,
-                                        mins
-                                    )
+                                    val mins = overlayMinutes.toIntOrNull()?.coerceIn(1, 360) ?: 25
+                                    val svc = Intent(context, FloatingTimerService::class.java)
+                                        .putExtra(FloatingTimerService.EXTRA_MINUTES, mins)
+                                        .putExtra(FloatingTimerService.EXTRA_AUTO_LOCK, overlayAutoLock)
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                         context.startForegroundService(svc)
                                     } else {
                                         context.startService(svc)
                                     }
-                                    feedbackMsg = "تم تشغيل المؤقت العائم فوق التطبيقات ($mins دقيقة)."
+                                    feedbackMsg = if (overlayAutoLock) {
+                                        "تم تشغيل المؤقت العائم ($mins د) مع القفل التلقائي للشاشة."
+                                    } else {
+                                        "تم تشغيل المؤقت العائم فوق التطبيقات ($mins دقيقة)."
+                                    }
                                 }
                             }
                         ) {

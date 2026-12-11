@@ -115,44 +115,66 @@ jobs:
             echo "NASAQDECK_KEY_PASS=nasaqdeck2026" >> "$GITHUB_ENV"
           fi
 
+      - name: Download Offline Arabic & English Tesseract OCR Models
+        run: |
+          mkdir -p android/app/src/main/assets/tessdata
+          curl -fsSL "https://github.com/tesseract-ocr/tessdata_fast/raw/main/ara.traineddata" -o android/app/src/main/assets/tessdata/ara.traineddata
+          curl -fsSL "https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata" -o android/app/src/main/assets/tessdata/eng.traineddata
+          ls -lh android/app/src/main/assets/tessdata
+
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build Debug & Signed Release APKs
+      - name: Build Full & Standalone Modular APKs
         run: |
-          gradle --project-dir android assembleDebug assembleRelease --no-daemon --stacktrace
+          gradle --project-dir android \
+            assembleFullDebug assembleFullRelease \
+            assembleTimerRelease assemblePdfRelease assembleScannerRelease assembleTasksRelease assembleMikrotikRelease \
+            --no-daemon --stacktrace
 
-      - name: Stage APK outputs
+      - name: Stage Separate APK Outputs
         run: |
-          mkdir -p dist-apk
-          cp android/app/build/outputs/apk/release/app-release.apk dist-apk/NasaqDeck-v1.0.0-release.apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/NasaqDeck-v1.0.0-debug.apk
-          ls -lh dist-apk
+          mkdir -p dist-apk/release dist-apk/debug dist-apk/standalone
+          cp android/app/build/outputs/apk/full/release/app-full-release.apk dist-apk/release/NasaqDeck-v1.0.0-release.apk
+          cp android/app/build/outputs/apk/full/debug/app-full-debug.apk dist-apk/debug/NasaqDeck-v1.0.0-debug.apk
+          cp android/app/build/outputs/apk/timer/release/app-timer-release.apk dist-apk/standalone/NasaqDeck-timer-v1.0.0-release.apk
+          cp android/app/build/outputs/apk/pdf/release/app-pdf-release.apk dist-apk/standalone/NasaqDeck-pdf-v1.0.0-release.apk
+          cp android/app/build/outputs/apk/scanner/release/app-scanner-release.apk dist-apk/standalone/NasaqDeck-scanner-v1.0.0-release.apk
+          cp android/app/build/outputs/apk/tasks/release/app-tasks-release.apk dist-apk/standalone/NasaqDeck-tasks-v1.0.0-release.apk
+          cp android/app/build/outputs/apk/mikrotik/release/app-mikrotik-release.apk dist-apk/standalone/NasaqDeck-mikrotik-v1.0.0-release.apk
+          ls -lh dist-apk/release dist-apk/debug dist-apk/standalone
 
       - name: Upload Release APK (Separate ZIP for APKPure / Phones)
         uses: actions/upload-artifact@v4
         with:
           name: NasaqDeck-Release-APK
-          path: dist-apk/NasaqDeck-v1.0.0-release.apk
+          path: dist-apk/release/NasaqDeck-v1.0.0-release.apk
 
       - name: Upload Debug APK (Separate ZIP for Testing)
         uses: actions/upload-artifact@v4
         with:
           name: NasaqDeck-Debug-APK
-          path: dist-apk/NasaqDeck-v1.0.0-debug.apk
+          path: dist-apk/debug/NasaqDeck-v1.0.0-debug.apk
 
-      - name: Publish GitHub Release with APK
+      - name: Upload Standalone Single-Feature APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: NasaqDeck-Standalone-Module-APKs
+          path: dist-apk/standalone/*.apk
+
+      - name: Publish GitHub Release with All APKs
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.0-build-${{ github.run_number }}
           name: NasaqDeck v1.0.0 (Build #${{ github.run_number }})
           fail_on_unmatched_files: true
           body: |
-            تم بناء حزمة **نَسَق دِك | NasaqDeck** (`app.nasaqdeck.android`) بنجاح.
-            - متوافق مع أندرويد 5.0 إلى 15 (API 21 - API 35)
-            - مرفق ملف `NasaqDeck-v1.0.0-release.apk` جاهز للتثبيت والرفع على متجر APKPure.
+            تم بناء حزم **نَسَق دِك | NasaqDeck** بنجاح:
+            - **التطبيق الشامل (Release + Debug):** `app.nasaqdeck.android`
+            - **تطبيقات الأدوات المستقلة:** المؤقت العائم (`app.nasaqdeck.timer`)، قارئ PDF العربي (`app.nasaqdeck.pdf`)، الماسح (`app.nasaqdeck.scanner`)، منبه المهام (`app.nasaqdeck.tasks`)، عارض المايكروتك (`app.nasaqdeck.mikrotik`).
           files: |
-            dist-apk/NasaqDeck-v1.0.0-release.apk
-            dist-apk/NasaqDeck-v1.0.0-debug.apk
+            dist-apk/release/NasaqDeck-v1.0.0-release.apk
+            dist-apk/debug/NasaqDeck-v1.0.0-debug.apk
+            dist-apk/standalone/*.apk

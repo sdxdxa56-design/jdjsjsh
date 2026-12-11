@@ -2,6 +2,7 @@
 
 package app.nasaqdeck.android
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -11,7 +12,6 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
@@ -24,14 +24,27 @@ import app.nasaqdeck.android.ui.screens.*
 import app.nasaqdeck.android.ui.theme.*
 
 class MainActivity : ComponentActivity() {
+    private var requestedModuleState by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        TempDiagnosticsInspector.log("UI", "MainActivity started")
+        requestedModuleState = intent?.getStringExtra("open_module")
+        TempDiagnosticsInspector.log(
+            "UI",
+            "MainActivity started (flavor=${BuildConfig.DEFAULT_MODULE}, extra=${requestedModuleState ?: "none"})"
+        )
 
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                 NasaqDeckTheme {
-                    var selectedTab by remember { mutableIntStateOf(0) }
+                    val flavorModule = BuildConfig.DEFAULT_MODULE
+                    val isStandaloneFlavor = flavorModule != "all"
+
+                    var selectedTab by remember(requestedModuleState) {
+                        mutableIntStateOf(
+                            mapModuleKeyToTab(requestedModuleState ?: flavorModule)
+                        )
+                    }
                     var resumeTarget by remember { mutableStateOf<ResumeCheckpoint?>(null) }
                     var showDiagnostics by remember { mutableStateOf(false) }
 
@@ -41,21 +54,42 @@ class MainActivity : ComponentActivity() {
                             TopAppBar(
                                 title = {
                                     Column {
-                                        Text("نَسَق دِك | NasaqDeck", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                                        Text("مساعد الوسائط والمهام والأدوات الذكية", fontSize = 11.sp, color = NasaqMuted)
+                                        Text(
+                                            when (flavorModule) {
+                                                "timer" -> "مؤقت نَسَق العائم"
+                                                "pdf" -> "قارئ نَسَق العربي"
+                                                "scanner" -> "ماسح نَسَق المباشر"
+                                                "tasks" -> "منبه مهام نَسَق"
+                                                "mikrotik" -> "عارض مايكروتك نَسَق"
+                                                else -> "نَسَق دِك | NasaqDeck"
+                                            },
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 18.sp
+                                        )
+                                        Text(
+                                            if (isStandaloneFlavor) "أداة مستقلة من منظومة نَسَق دِك"
+                                            else "مساعد الوسائط والمهام والأدوات الذكية",
+                                            fontSize = 11.sp,
+                                            color = NasaqMuted
+                                        )
                                     }
                                 },
                                 actions = {
-                                    TextButton(onClick = { selectedTab = 5 }) {
-                                        Icon(Icons.Default.Wifi, null, tint = NasaqTeal, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("الشبكة", color = NasaqTeal, fontSize = 12.sp)
+                                    if (!isStandaloneFlavor) {
+                                        TextButton(onClick = { selectedTab = 5 }) {
+                                            Icon(Icons.Default.Wifi, null, tint = NasaqTeal, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("الشبكة", color = NasaqTeal, fontSize = 12.sp)
+                                        }
+                                        TextButton(onClick = { selectedTab = 6 }) {
+                                            Icon(Icons.Default.Apps, null, tint = NasaqGold, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("تطبيقات", color = NasaqGold, fontSize = 12.sp)
+                                        }
                                     }
                                     if (BuildConfig.TEMP_DIAGNOSTICS_ENABLED) {
                                         TextButton(onClick = { showDiagnostics = true }) {
                                             Icon(Icons.Default.BugReport, null, tint = NasaqGold, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("فاحص مؤقت", color = NasaqGold, fontSize = 12.sp)
                                         }
                                     }
                                 },
@@ -63,31 +97,33 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                         bottomBar = {
-                            NavigationBar(containerColor = NasaqSurface) {
-                                val items = listOf(
-                                    Triple("الوسائط", Icons.Default.VideoLibrary, 0),
-                                    Triple("المهام", Icons.Default.Alarm, 1),
-                                    Triple("الماسح", Icons.Default.QrCodeScanner, 2),
-                                    Triple("اختصارات", Icons.Default.Bolt, 3),
-                                    Triple("الكتب", Icons.Default.MenuBook, 4)
-                                )
-                                items.forEach { (label, icon, idx) ->
-                                    NavigationBarItem(
-                                        selected = selectedTab == idx,
-                                        onClick = {
-                                            selectedTab = idx
-                                            TempDiagnosticsInspector.log("NAV", "Switched to tab: $label")
-                                        },
-                                        icon = { Icon(icon, contentDescription = label) },
-                                        label = { Text(label, fontSize = 11.sp, maxLines = 1) },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = NasaqTeal,
-                                            selectedTextColor = NasaqTeal,
-                                            indicatorColor = NasaqTeal.copy(alpha = 0.16f),
-                                            unselectedIconColor = NasaqMuted,
-                                            unselectedTextColor = NasaqMuted
-                                        )
+                            if (!isStandaloneFlavor) {
+                                NavigationBar(containerColor = NasaqSurface) {
+                                    val items = listOf(
+                                        Triple("الوسائط", Icons.Default.VideoLibrary, 0),
+                                        Triple("المهام", Icons.Default.Alarm, 1),
+                                        Triple("الماسح", Icons.Default.QrCodeScanner, 2),
+                                        Triple("اختصارات", Icons.Default.Bolt, 3),
+                                        Triple("الكتب", Icons.Default.MenuBook, 4)
                                     )
+                                    items.forEach { (label, icon, idx) ->
+                                        NavigationBarItem(
+                                            selected = selectedTab == idx,
+                                            onClick = {
+                                                selectedTab = idx
+                                                TempDiagnosticsInspector.log("NAV", "Switched to tab: $label")
+                                            },
+                                            icon = { Icon(icon, contentDescription = label) },
+                                            label = { Text(label, fontSize = 11.sp, maxLines = 1) },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = NasaqTeal,
+                                                selectedTextColor = NasaqTeal,
+                                                indicatorColor = NasaqTeal.copy(alpha = 0.16f),
+                                                unselectedIconColor = NasaqMuted,
+                                                unselectedTextColor = NasaqMuted
+                                            )
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -109,13 +145,23 @@ class MainActivity : ComponentActivity() {
                                             else -> 3
                                         }
                                     },
-                                    onOpenMikrotikPortal = { selectedTab = 5 }
+                                    onOpenMikrotikPortal = { selectedTab = 5 },
+                                    onOpenStandaloneModules = { selectedTab = 6 }
                                 )
                                 4 -> PdfVoiceReaderScreen(
                                     initialPdfUri = resumeTarget?.takeIf { it.type == "pdf" }?.uriString,
                                     initialPage = resumeTarget?.takeIf { it.type == "pdf" }?.pageIndex ?: 0
                                 )
-                                5 -> MikrotikPortalScreen(onBack = { selectedTab = 3 })
+                                5 -> MikrotikPortalScreen(
+                                    onBack = { if (!isStandaloneFlavor) selectedTab = 3 }
+                                )
+                                6 -> StandaloneModulesScreen(
+                                    onBack = { selectedTab = 3 },
+                                    onOpenModuleDirectly = { modKey ->
+                                        selectedTab = mapModuleKeyToTab(modKey)
+                                    }
+                                )
+                                7 -> StandaloneTimerScreen()
                             }
                         }
 
@@ -132,5 +178,25 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra("open_module")?.let { requestedModuleState = it }
+    }
+}
+
+private fun mapModuleKeyToTab(key: String): Int {
+    return when (key) {
+        "media" -> 0
+        "tasks" -> 1
+        "scanner" -> 2
+        "shortcuts" -> 3
+        "pdf" -> 4
+        "mikrotik" -> 5
+        "standalone" -> 6
+        "timer" -> 7
+        else -> 0
     }
 }

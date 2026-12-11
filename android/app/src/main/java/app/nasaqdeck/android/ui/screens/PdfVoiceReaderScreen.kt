@@ -1,5 +1,6 @@
 package app.nasaqdeck.android.ui.screens
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
@@ -36,10 +37,12 @@ import app.nasaqdeck.android.data.NasaqStorage
 import app.nasaqdeck.android.data.ResumeCheckpoint
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
 import app.nasaqdeck.android.ui.theme.*
+import com.googlecode.tesseract.android.TessBaseAPI
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.Normalizer
 import java.util.Locale
 
@@ -52,6 +55,9 @@ fun PdfVoiceReaderScreen(initialPdfUri: String? = null, initialPage: Int = 0) {
     var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var pageText by remember { mutableStateOf("") }
     var reverseArabicOrder by remember { mutableStateOf(false) }
+    var forceArabicOcr by remember { mutableStateOf(false) }
+    var ocrBusy by remember { mutableStateOf(false) }
+    var ocrUsedOnPage by remember { mutableStateOf(false) }
 
     // Explainer-style voice tuning (warm, calm teacher-like defaults)
     var readingPreset by remember { mutableStateOf("explainer") } // explainer, story, fast
@@ -81,15 +87,17 @@ fun PdfVoiceReaderScreen(initialPdfUri: String? = null, initialPage: Int = 0) {
                     engine.voices
                         ?.filter { it.locale.language.equals("ar", ignoreCase = true) }
                         ?.sortedWith(
-                            compareByDescending<Voice> { it.quality }
+                            compareByDescending<Voice> { !it.name.endsWith("-language", ignoreCase = true) }
                                 .thenBy { it.isNetworkConnectionRequired }
+                                .thenByDescending { it.quality }
                                 .thenBy { it.name }
                         )
                         ?: emptyList()
                 }.getOrDefault(emptyList())
 
                 arabicVoices = detectedArabic
-                val bestArabic = detectedArabic.firstOrNull()
+                val bestArabic = detectedArabic.firstOrNull { !it.name.endsWith("-language", ignoreCase = true) }
+                    ?: detectedArabic.firstOrNull()
                 if (bestArabic != null) {
                     engine.voice = bestArabic
                     selectedVoiceName = bestArabic.name
@@ -158,53 +166,83 @@ fun PdfVoiceReaderScreen(initialPdfUri: String? = null, initialPage: Int = 0) {
         }
     }
 
-    LaunchedEffect(pdfUri, currentPage, reverseArabicOrder) {
+    LaunchedEffect(pdfUri, currentPage, reverseArabicOrder, forceArabicOcr) {
         val uri = pdfUri ?: return@LaunchedEffect
         tts.stop()
         isSpeaking = false
         activeChunkText = null
+        ocrBusy = true
 
         withContext(Dispatchers.IO) {
             runCatching {
+                var renderedBmp: Bitmap? = null
                 val pfd: ParcelFileDescriptor? = context.contentResolver.openFileDescriptor(uri, "r")
                 pfd?.use { descriptor ->
                     PdfRenderer(descriptor).use { renderer ->
                         pageCount = renderer.pageCount
                         val safePage = currentPage.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
                         renderer.openPage(safePage).use { page ->
-                            val bmp = Bitmap.createBitmap(page.width * 2, page.height * 2, Bitmap.Config.ARGB_8888)
+                            val targetW = (page.width * 2).coerceIn(800, 2200)
+                            val targetH = (page.height * 2).coerceIn(1000, 3000)
+                            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                             bmp.eraseColor(android.graphics.Color.WHITE)
                             page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            renderedBmp = bmp
                             pageBitmap = bmp
                         }
                     }
                 }
 
-                var extracted = ""
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    PDDocument.load(stream).use { doc ->
-                        val safePageNum = (currentPage + 1).coerceIn(1, doc.numberOfPages.coerceAtLeast(1))
-                        val stripper = PDFTextStripper().apply {
-                            sortByPosition = true
-                            suppressDuplicateOverlappingText = true
-                            startPage = safePageNum
-                            endPage = safePageNum
+                var rawStripperText = ""
+                if (!forceArabicOcr) {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        PDDocument.load(stream).use { doc ->
+                            val safePageNum = (currentPage + 1).coerceIn(1, doc.numberOfPages.coerceAtLeast(1))
+                            val stripper = PDFTextStripper().apply {
+                                sortByPosition = true
+                                suppressDuplicateOverlappingText = true
+                                startPage = safePageNum
+                                endPage = safePageNum
+                            }
+                            rawStripperText = stripper.getText(doc)
                         }
-                        extracted = normalizeArabicPdfText(
-                            raw = stripper.getText(doc),
-                            reverseArabicLineOrder = reverseArabicOrder
-                        )
                     }
                 }
 
-                pageText = extracted
-                statusMessage = if (extracted.isBlank()) {
-                    "تنبيه: هذه الصفحة مصوّرة كصورة بدون طبقة نص قابلة للاستخراج؛ يمكنك لصق نصها في المربع أدناه لقراءته صوتياً."
-                } else null
+                val normalizedStripper = normalizeArabicPdfText(
+                    raw = rawStripperText,
+                    reverseArabicLineOrder = reverseArabicOrder
+                )
 
+                val shouldRunOcr = forceArabicOcr ||
+                    normalizedStripper.isBlank() ||
+                    looksLikeBrokenArabicFont(normalizedStripper)
+
+                var finalText = normalizedStripper
+                var usedOcr = false
+
+                if (shouldRunOcr && renderedBmp != null) {
+                    val ocrRaw = runOfflineArabicOcr(context, renderedBmp!!)
+                    val ocrClean = normalizeArabicPdfText(ocrRaw, reverseArabicLineOrder = false)
+                    if (ocrClean.isNotBlank()) {
+                        finalText = ocrClean
+                        usedOcr = true
+                    }
+                }
+
+                ocrUsedOnPage = usedOcr
+                pageText = finalText
+
+                statusMessage = when {
+                    usedOcr -> "تم استخراج النص العربي من الصفحة بالتعرّف البصري المدمج (OCR بدون إنترنت) ✓"
+                    finalText.isBlank() -> "تعذر استخراج نص تلقائياً من هذه الصفحة؛ جرّب تفعيل OCR العربي أو الصق النص."
+                    else -> null
+                }
+
+                val sample = finalText.replace('\n', ' ').take(48)
                 TempDiagnosticsInspector.log(
                     "PDF_READER",
-                    "Page ${currentPage + 1} extracted chars=${extracted.length}, arabic=${containsArabicScript(extracted)}"
+                    "Page ${currentPage + 1}: stripperChars=${normalizedStripper.length}, ocr=$usedOcr, finalChars=${finalText.length}, arabic=${containsArabicScript(finalText)}, sample='$sample'"
                 )
 
                 NasaqStorage.savePdfPage(context, uri.toString(), currentPage)
@@ -217,6 +255,7 @@ fun PdfVoiceReaderScreen(initialPdfUri: String? = null, initialPage: Int = 0) {
                 statusMessage = "تعذر فتح هذه الصفحة: ${err.localizedMessage}"
             }
         }
+        ocrBusy = false
     }
 
     LazyColumn(
@@ -233,7 +272,7 @@ fun PdfVoiceReaderScreen(initialPdfUri: String? = null, initialPage: Int = 0) {
             ) {
                 Column(Modifier.weight(1f)) {
                     Text("قارئ كتب PDF العربي بالصوت الطبيعي", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text("يدعم العربية والإنجليزية بأسلوب الشرح الهادئ بدون إنترنت", color = NasaqMuted, fontSize = 12.sp)
+                    Text("يدعم الكتب العربية المصوّرة والمنسوخة (OCR مدمج بدون إنترنت)", color = NasaqMuted, fontSize = 12.sp)
                 }
                 Button(onClick = { pdfPicker.launch(arrayOf("application/pdf")) }) {
                     Icon(Icons.Default.MenuBook, null, Modifier.size(18.dp))
@@ -286,7 +325,7 @@ fun PdfVoiceReaderScreen(initialPdfUri: String? = null, initialPage: Int = 0) {
                     ) {
                         Icon(Icons.Default.MenuBook, null, tint = NasaqGold, modifier = Modifier.size(44.dp))
                         Spacer(Modifier.height(10.dp))
-                        Text("اختر أي كتاب PDF عربي أو إنجليزي من جهازك ليقرأه لك بأسلوب الشرح الواضح.", color = NasaqMuted)
+                        Text("اختر أي كتاب PDF عربي (حتى المصوّر بالماسح) أو إنجليزي ليقرأه لك بأسلوب الشرح.", color = NasaqMuted)
                     }
                 }
             }
@@ -302,6 +341,20 @@ fun PdfVoiceReaderScreen(initialPdfUri: String? = null, initialPage: Int = 0) {
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color.White)
                     )
+                }
+            }
+
+            if (ocrBusy) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = NasaqTeal)
+                        Spacer(Modifier.width(8.dp))
+                        Text("جاري استخراج وقراءة النص العربي من الصفحة...", color = NasaqTeal, fontSize = 12.sp)
+                    }
                 }
             }
 
@@ -327,6 +380,24 @@ fun PdfVoiceReaderScreen(initialPdfUri: String? = null, initialPage: Int = 0) {
                                 enabled = currentPage + 1 < pageCount,
                                 onClick = { currentPage++ }
                             ) { Icon(Icons.Default.SkipNext, "الصفحة التالية") }
+                        }
+
+                        // Force OCR toggle for Arabic scanned books / broken font PDFs
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                if (ocrUsedOnPage) "وضع القراءة البصرية العربية (OCR نشط ✓)"
+                                else "تفعيل القراءة البصرية للكتب العربية المصورة (OCR)",
+                                fontSize = 12.sp,
+                                color = if (forceArabicOcr || ocrUsedOnPage) NasaqTeal else NasaqGold
+                            )
+                            Switch(
+                                checked = forceArabicOcr,
+                                onCheckedChange = { forceArabicOcr = it }
+                            )
                         }
 
                         // Voice Style Presets ("كأنه واحد يشرح لك")
@@ -383,7 +454,7 @@ fun PdfVoiceReaderScreen(initialPdfUri: String? = null, initialPage: Int = 0) {
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
-                                enabled = ttsReady && pageText.isNotBlank(),
+                                enabled = ttsReady && pageText.isNotBlank() && !ocrBusy,
                                 onClick = {
                                     speakExplainerStyle(
                                         tts = tts,
@@ -398,7 +469,7 @@ fun PdfVoiceReaderScreen(initialPdfUri: String? = null, initialPage: Int = 0) {
                                     isSpeaking = true
                                     TempDiagnosticsInspector.log(
                                         "PDF_SPEAK",
-                                        "Started speaking page ${currentPage + 1} (${pageText.length} chars)"
+                                        "Started speaking page ${currentPage + 1} (chars=${pageText.length}, arabic=${containsArabicScript(pageText)}, voice=$selectedVoiceName)"
                                     )
                                 },
                                 modifier = Modifier.weight(1f)
@@ -436,7 +507,6 @@ fun PdfVoiceReaderScreen(initialPdfUri: String? = null, initialPage: Int = 0) {
                             valueRange = 0.75f..1.20f
                         )
 
-                        // Fix toggle for older RTL PDFs whose glyphs are stored backwards visually
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -450,18 +520,18 @@ fun PdfVoiceReaderScreen(initialPdfUri: String? = null, initialPage: Int = 0) {
                         }
 
                         statusMessage?.let { msg ->
-                            Text(msg, color = NasaqGold, fontSize = 12.sp)
+                            Text(msg, color = NasaqTeal, fontSize = 12.sp)
                         }
 
                         activeChunkText?.let { chunk ->
-                            Text("يُقرأ الآن: $chunk", color = NasaqTeal, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text("يُقرأ الآن: $chunk", color = NasaqGold, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         }
 
                         OutlinedTextField(
                             value = pageText,
                             onValueChange = { pageText = it },
-                            label = { Text("النص المستخرج من الصفحة (قابل للتعديل أو اللصق)") },
-                            maxLines = 6,
+                            label = { Text("النص المستخرج من الصفحة (عربي / إنجليزي)") },
+                            maxLines = 7,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -480,10 +550,73 @@ private fun containsArabicScript(text: String): Boolean {
     }
 }
 
+private fun looksLikeBrokenArabicFont(text: String): Boolean {
+    if (text.isBlank()) return true
+    if (containsArabicScript(text)) return false
+    val nonSpace = text.filterNot { it.isWhitespace() }
+    if (nonSpace.isEmpty()) return true
+    // Clean English prose is predominantly standard A-Z / digits; broken Arabic CMaps output symbols/PUA/Latin-1 mojibake
+    val cleanAsciiWordChars = nonSpace.count { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
+    val weirdChars = nonSpace.count { it.code > 127 || it in "^~`|\\{}[]<>@#$%*+=_" }
+    val ratioClean = cleanAsciiWordChars.toFloat() / nonSpace.length
+    val ratioWeird = weirdChars.toFloat() / nonSpace.length
+    return ratioWeird > 0.12f || ratioClean < 0.55f
+}
+
+private fun runOfflineArabicOcr(context: Context, bitmap: Bitmap): String {
+    return runCatching {
+        val tessDir = File(context.filesDir, "tessdata")
+        if (!tessDir.exists()) tessDir.mkdirs()
+
+        val langsToEnsure = listOf("ara", "eng")
+        val availableLangs = mutableListOf<String>()
+
+        for (lang in langsToEnsure) {
+            val destFile = File(tessDir, "$lang.traineddata")
+            if (!destFile.exists() || destFile.length() == 0L) {
+                runCatching {
+                    context.assets.open("tessdata/$lang.traineddata").use { input ->
+                        destFile.outputStream().use { output -> input.copyTo(output) }
+                    }
+                }
+            }
+            if (destFile.exists() && destFile.length() > 0L) {
+                availableLangs.add(lang)
+            }
+        }
+
+        if (availableLangs.isEmpty()) {
+            TempDiagnosticsInspector.logWarn("PDF_OCR", "tessdata files not found in assets/tessdata")
+            return ""
+        }
+
+        val langStr = if (availableLangs.contains("ara") && availableLangs.contains("eng")) {
+            "ara+eng"
+        } else {
+            availableLangs.first()
+        }
+
+        val tess = TessBaseAPI()
+        val ok = tess.init(context.filesDir.absolutePath, langStr)
+        if (!ok) {
+            tess.recycle()
+            TempDiagnosticsInspector.logError("PDF_OCR", "TessBaseAPI.init failed for $langStr")
+            return ""
+        }
+        tess.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO)
+        tess.setImage(bitmap)
+        val result = tess.getUTF8Text() ?: ""
+        tess.recycle()
+        result
+    }.getOrElse { err ->
+        TempDiagnosticsInspector.logError("PDF_OCR", "Offline Arabic OCR exception", err)
+        ""
+    }
+}
+
 private fun normalizeArabicPdfText(raw: String, reverseArabicLineOrder: Boolean): String {
     if (raw.isBlank()) return ""
-    // Convert PDF Arabic Presentation Forms (FE70-FEFF, FB50-FDFF) back to standard Arabic letters
-    var text = Normalizer.normalize(raw, Normalizer.Form.NFKC)
+    val text = Normalizer.normalize(raw, Normalizer.Form.NFKC)
         .replace(Regex("[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u0640]"), "")
         .replace("\r\n", "\n")
 
@@ -496,7 +629,6 @@ private fun normalizeArabicPdfText(raw: String, reverseArabicLineOrder: Boolean)
         }
     }.filter { it.isNotEmpty() }
 
-    // Join wrapped lines inside sentences so TTS speaks full natural sentences smoothly
     val sb = StringBuilder()
     for (line in processedLines) {
         if (sb.isNotEmpty()) {
@@ -522,7 +654,9 @@ private fun speakExplainerStyle(
     tts.stop()
     val hasArabic = containsArabicScript(rawText)
     if (hasArabic) {
-        val chosen = arabicVoices.firstOrNull { it.name == preferredVoiceName } ?: arabicVoices.firstOrNull()
+        val chosen = arabicVoices.firstOrNull { it.name == preferredVoiceName }
+            ?: arabicVoices.firstOrNull { !it.name.endsWith("-language", ignoreCase = true) }
+            ?: arabicVoices.firstOrNull()
         if (chosen != null) {
             tts.voice = chosen
         } else {
@@ -564,6 +698,6 @@ private fun friendlyArabicVoiceLabel(v: Voice): String {
         else -> "فصحى"
     }
     val qualityTag = if (v.quality >= Voice.QUALITY_HIGH) "نقية" else "قياسية"
-    val suffix = v.name.substringAfterLast("-").take(4)
+    val suffix = v.name.substringAfterLast("-").take(5)
     return "عربي · $country ($qualityTag · $suffix)"
 }

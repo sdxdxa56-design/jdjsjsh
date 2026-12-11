@@ -36,6 +36,47 @@ android {
 
         // Removable temporary diagnostics flag (set to false or delete diagnostics/ when requested)
         buildConfigField("boolean", "TEMP_DIAGNOSTICS_ENABLED", "true")
+        buildConfigField("String", "DEFAULT_MODULE", "\"all\"")
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        create("full") {
+            dimension = "edition"
+            applicationId = "app.nasaqdeck.android"
+            resValue("string", "app_name", "نَسَق دِك | NasaqDeck")
+            buildConfigField("String", "DEFAULT_MODULE", "\"all\"")
+        }
+        create("timer") {
+            dimension = "edition"
+            applicationId = "app.nasaqdeck.timer"
+            resValue("string", "app_name", "مؤقت نَسَق العائم")
+            buildConfigField("String", "DEFAULT_MODULE", "\"timer\"")
+        }
+        create("pdf") {
+            dimension = "edition"
+            applicationId = "app.nasaqdeck.pdf"
+            resValue("string", "app_name", "قارئ نَسَق العربي")
+            buildConfigField("String", "DEFAULT_MODULE", "\"pdf\"")
+        }
+        create("scanner") {
+            dimension = "edition"
+            applicationId = "app.nasaqdeck.scanner"
+            resValue("string", "app_name", "ماسح نَسَق المباشر")
+            buildConfigField("String", "DEFAULT_MODULE", "\"scanner\"")
+        }
+        create("tasks") {
+            dimension = "edition"
+            applicationId = "app.nasaqdeck.tasks"
+            resValue("string", "app_name", "منبه مهام نَسَق")
+            buildConfigField("String", "DEFAULT_MODULE", "\"tasks\"")
+        }
+        create("mikrotik") {
+            dimension = "edition"
+            applicationId = "app.nasaqdeck.mikrotik"
+            resValue("string", "app_name", "عارض مايكروتك نَسَق")
+            buildConfigField("String", "DEFAULT_MODULE", "\"mikrotik\"")
+        }
     }
 
     signingConfigs {
@@ -126,8 +167,9 @@ dependencies {
     // 4. Screenshot Auto-Delete Background Scheduler
     implementation("androidx.work:work-runtime-ktx:2.9.1")
 
-    // 6. Offline PDF Book Text Extraction
+    // 6. Offline PDF Book Text Extraction + Offline Arabic OCR (Tesseract 5)
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
