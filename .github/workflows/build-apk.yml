@@ -5,6 +5,7 @@ on:
     branches: [ main, master ]
     paths:
       - 'android/**'
+      - 'store-assets/**'
       - '.github/workflows/build-apk.yml'
   workflow_dispatch:
 
@@ -134,23 +135,30 @@ jobs:
             assembleTimerRelease assemblePdfRelease assembleScannerRelease assembleTasksRelease assembleMikrotikRelease \
             --no-daemon --stacktrace
 
-      - name: Stage Separate APK Outputs
+      - name: Stage Separate APK Outputs & Store Submission Bundle
         run: |
-          mkdir -p dist-apk/release dist-apk/debug dist-apk/standalone
-          cp android/app/build/outputs/apk/full/release/app-full-release.apk dist-apk/release/NasaqDeck-v1.0.0-release.apk
+          mkdir -p dist-apk/release-bundle/store-assets dist-apk/debug dist-apk/standalone
+          cp android/app/build/outputs/apk/full/release/app-full-release.apk dist-apk/release-bundle/NasaqDeck-v1.0.0-release.apk
+          if [ -d store-assets ]; then
+            cp -r store-assets/* dist-apk/release-bundle/store-assets/ || true
+            if [ -f store-assets/README-STORE-INFO.txt ]; then
+              cp store-assets/README-STORE-INFO.txt dist-apk/release-bundle/README-STORE-INFO.txt
+            fi
+          fi
+          (cd dist-apk/release-bundle && zip -r ../NasaqDeck-v1.0.0-Release-With-Store-Images.zip .)
           cp android/app/build/outputs/apk/full/debug/app-full-debug.apk dist-apk/debug/NasaqDeck-v1.0.0-debug.apk
           cp android/app/build/outputs/apk/timer/release/app-timer-release.apk dist-apk/standalone/NasaqDeck-timer-v1.0.0-release.apk
           cp android/app/build/outputs/apk/pdf/release/app-pdf-release.apk dist-apk/standalone/NasaqDeck-pdf-v1.0.0-release.apk
           cp android/app/build/outputs/apk/scanner/release/app-scanner-release.apk dist-apk/standalone/NasaqDeck-scanner-v1.0.0-release.apk
           cp android/app/build/outputs/apk/tasks/release/app-tasks-release.apk dist-apk/standalone/NasaqDeck-tasks-v1.0.0-release.apk
           cp android/app/build/outputs/apk/mikrotik/release/app-mikrotik-release.apk dist-apk/standalone/NasaqDeck-mikrotik-v1.0.0-release.apk
-          ls -lh dist-apk/release dist-apk/debug dist-apk/standalone
+          ls -lh dist-apk/ dist-apk/release-bundle/ dist-apk/release-bundle/store-assets/ dist-apk/debug/ dist-apk/standalone/
 
-      - name: Upload Release APK (Separate ZIP for APKPure / Phones)
+      - name: Upload Release APK + Store Images Bundle ZIP
         uses: actions/upload-artifact@v4
         with:
           name: NasaqDeck-Release-APK
-          path: dist-apk/release/NasaqDeck-v1.0.0-release.apk
+          path: dist-apk/release-bundle/**
 
       - name: Upload Debug APK (Separate ZIP for Testing)
         uses: actions/upload-artifact@v4
@@ -164,7 +172,7 @@ jobs:
           name: NasaqDeck-Standalone-Module-APKs
           path: dist-apk/standalone/*.apk
 
-      - name: Publish GitHub Release with All APKs
+      - name: Publish GitHub Release with All APKs & Store ZIP Bundle
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.0-build-${{ github.run_number }}
@@ -172,9 +180,11 @@ jobs:
           fail_on_unmatched_files: true
           body: |
             تم بناء حزم **نَسَق دِك | NasaqDeck** بنجاح:
+            - **الحزمة الشاملة مع جميع صور ووصف المتجر (ZIP):** `NasaqDeck-v1.0.0-Release-With-Store-Images.zip`
             - **التطبيق الشامل (Release + Debug):** `app.nasaqdeck.android`
-            - **تطبيقات الأدوات المستقلة:** المؤقت العائم (`app.nasaqdeck.timer`)، قارئ PDF العربي (`app.nasaqdeck.pdf`)، الماسح (`app.nasaqdeck.scanner`)، منبه المهام (`app.nasaqdeck.tasks`)، عارض المايكروتك (`app.nasaqdeck.mikrotik`).
+            - **تطبيقات الأدوات المستقلة:** المؤقت العائم (`app.nasaqdeck.timer`)، قارئ PDF والصور العربي (`app.nasaqdeck.pdf`)، الماسح (`app.nasaqdeck.scanner`)، منبه المهام (`app.nasaqdeck.tasks`)، عارض المايكروتك (`app.nasaqdeck.mikrotik`).
           files: |
-            dist-apk/release/NasaqDeck-v1.0.0-release.apk
+            dist-apk/NasaqDeck-v1.0.0-Release-With-Store-Images.zip
+            dist-apk/release-bundle/NasaqDeck-v1.0.0-release.apk
             dist-apk/debug/NasaqDeck-v1.0.0-debug.apk
             dist-apk/standalone/*.apk
