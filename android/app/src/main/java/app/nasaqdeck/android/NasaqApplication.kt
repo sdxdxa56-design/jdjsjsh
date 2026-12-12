@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import androidx.multidex.MultiDexApplication
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+import app.nasaqdeck.android.firebase.NasaqFirebaseMessagingService
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 
 class NasaqApplication : MultiDexApplication() {
@@ -21,6 +22,7 @@ class NasaqApplication : MultiDexApplication() {
             TempDiagnosticsInspector.logError("PDFBOX_INIT", "Failed to initialize PDFBoxResourceLoader", err)
         }
         createNotificationChannels()
+        NasaqFirebaseMessagingService.subscribeAllUsersTopic(this)
     }
 
     private fun createNotificationChannels() {
@@ -52,7 +54,18 @@ class NasaqApplication : MultiDexApplication() {
                 description = "تنبيهات تسمية وجدولة حذف لقطات الشاشة"
             }
 
-            nm.createNotificationChannels(listOf(alarmChannel, timerChannel, screenshotChannel))
+            val announcementsChannel = NotificationChannel(
+                CHANNEL_ANNOUNCEMENTS,
+                "إشعارات الإدارة والتحديثات",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "إشعارات عامة وتنبيهات التحديث الإجباري من المطور"
+                enableVibration(true)
+            }
+
+            nm.createNotificationChannels(
+                listOf(alarmChannel, timerChannel, screenshotChannel, announcementsChannel)
+            )
         }
     }
 
@@ -60,5 +73,6 @@ class NasaqApplication : MultiDexApplication() {
         const val CHANNEL_TASK_ALARM = "nasaq_task_alarm_v1"
         const val CHANNEL_OVERLAY_TIMER = "nasaq_overlay_timer_v1"
         const val CHANNEL_SCREENSHOT_TAG = "nasaq_screenshot_tag_v1"
+        const val CHANNEL_ANNOUNCEMENTS = "nasaq_announcements_v1"
     }
 }

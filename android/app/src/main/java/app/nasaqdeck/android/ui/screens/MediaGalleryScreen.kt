@@ -1,17 +1,24 @@
+@file:OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package app.nasaqdeck.android.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.ContentUris
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -25,16 +32,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import app.nasaqdeck.android.data.NasaqStorage
 import app.nasaqdeck.android.data.ResumeCheckpoint
@@ -50,6 +66,7 @@ data class MediaEntry(val uri: Uri, val title: String, val isVideo: Boolean)
 @Composable
 fun MediaGalleryScreen(initialVideoUri: String? = null, initialPositionMs: Long = 0L) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     var mode by remember { mutableStateOf("video") }
     var selectedVideoUri by remember { mutableStateOf(initialVideoUri?.let { Uri.parse(it) }) }
     var selectedPhotoUri by remember { mutableStateOf<Uri?>(null) }
@@ -58,6 +75,13 @@ fun MediaGalleryScreen(initialVideoUri: String? = null, initialPositionMs: Long 
     var lockResultMessage by remember { mutableStateOf<String?>(null) }
     var customMinutesText by remember { mutableStateOf("30") }
     var mediaItems by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
+
+    // MX Player style fullscreen & aspect controls
+    var isFullscreen by remember { mutableStateOf(false) }
+    var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+    var controlsLocked by remember { mutableStateOf(false) }
+    var landscapeLocked by remember { mutableStateOf(true) }
+    var seekToastText by remember { mutableStateOf<String?>(null) }
 
     val requiredPermissions = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -115,6 +139,7 @@ fun MediaGalleryScreen(initialVideoUri: String? = null, initialPositionMs: Long 
 
     DisposableEffect(Unit) {
         onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             selectedVideoUri?.let { uri ->
                 NasaqStorage.saveCheckpoint(
                     context,
@@ -145,6 +170,13 @@ fun MediaGalleryScreen(initialVideoUri: String? = null, initialPositionMs: Long 
         }
     }
 
+    LaunchedEffect(seekToastText) {
+        if (seekToastText != null) {
+            delay(1100L)
+            seekToastText = null
+        }
+    }
+
     // Countdown sleep lock timer
     LaunchedEffect(sleepTimerActive, sleepSecondsRemaining) {
         if (sleepTimerActive && sleepSecondsRemaining > 0) {
@@ -152,12 +184,177 @@ fun MediaGalleryScreen(initialVideoUri: String? = null, initialPositionMs: Long 
             sleepSecondsRemaining -= 1
             if (sleepSecondsRemaining == 0) {
                 sleepTimerActive = false
+                isFullscreen = false
                 exoPlayer.pause()
                 val locked = LockHelper.lockPhoneNow(context)
                 lockResultMessage = if (locked) {
                     "انتهى مؤقت المشاهدة: تم إيقاف الفيديو وقفل الهاتف تلقائياً."
                 } else {
                     "انتهى المؤقت وتم إيقاف الفيديو. فعّل إذن القفل التلقائي لإغلاق الشاشة في المرات القادمة."
+                }
+            }
+        }
+    }
+
+    // Fullscreen MX-style player dialog
+    if (isFullscreen && selectedVideoUri != null) {
+        Dialog(
+            onDismissRequest = { if (!controlsLocked) isFullscreen = false },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            BackHandler(enabled = true) {
+                if (!controlsLocked) {
+                    isFullscreen = false
+                }
+            }
+
+            val dialogView = LocalView.current
+            DisposableEffect(landscapeLocked) {
+                activity?.requestedOrientation = if (landscapeLocked) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+                val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
+                dialogWindow?.let { w ->
+                    WindowCompat.setDecorFitsSystemWindows(w, false)
+                    val ctrl = WindowInsetsControllerCompat(w, dialogView)
+                    ctrl.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    ctrl.hide(WindowInsetsCompat.Type.systemBars())
+                }
+                onDispose {
+                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    dialogWindow?.let { w ->
+                        WindowInsetsControllerCompat(w, dialogView)
+                            .show(WindowInsetsCompat.Type.systemBars())
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .pointerInput(controlsLocked) {
+                        detectTapGestures(
+                            onDoubleTap = { offset ->
+                                if (controlsLocked) return@detectTapGestures
+                                val isRight = offset.x > size.width / 2f
+                                val delta = if (isRight) 10_000L else -10_000L
+                                val nextPos = (exoPlayer.currentPosition + delta)
+                                    .coerceIn(0L, exoPlayer.duration.coerceAtLeast(0L))
+                                exoPlayer.seekTo(nextPos)
+                                seekToastText = if (isRight) "+10 ثوانٍ ⏩" else "⏪ -10 ثوانٍ"
+                            }
+                        )
+                    }
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            player = exoPlayer
+                            useController = !controlsLocked
+                            this.resizeMode = resizeMode
+                        }
+                    },
+                    update = { view ->
+                        view.player = exoPlayer
+                        view.useController = !controlsLocked
+                        view.resizeMode = resizeMode
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Top MX-style bar: Exit fullscreen, Resize Mode, Rotate, Lock Controls, Sleep badge
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .background(Color(0x88000000))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!controlsLocked) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilledTonalIconButton(onClick = { isFullscreen = false }) {
+                                Icon(Icons.Default.FullscreenExit, contentDescription = "تصغير")
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    resizeMode = nextResizeMode(resizeMode)
+                                    seekToastText = resizeModeLabel(resizeMode)
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Default.AspectRatio, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(resizeModeLabel(resizeMode), fontSize = 11.sp)
+                            }
+                            FilledTonalButton(
+                                onClick = { landscapeLocked = !landscapeLocked },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Default.ScreenRotation, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (landscapeLocked) "أفقي" else "عمودي", fontSize = 11.sp)
+                            }
+                        }
+                    } else {
+                        Spacer(Modifier.width(1.dp))
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (sleepTimerActive) {
+                            Surface(
+                                color = Color(0xCC0F172A),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(
+                                    text = "إغلاق بعد ${String.format(Locale.US, "%02d:%02d", sleepSecondsRemaining / 60, sleepSecondsRemaining % 60)}",
+                                    color = NasaqGold,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        FilledTonalIconButton(
+                            onClick = { controlsLocked = !controlsLocked }
+                        ) {
+                            Icon(
+                                if (controlsLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                contentDescription = if (controlsLocked) "فك قفل الأزرار" else "قفل أزرار المشغل",
+                                tint = if (controlsLocked) NasaqGold else Color.White
+                            )
+                        }
+                    }
+                }
+
+                seekToastText?.let { toast ->
+                    Surface(
+                        color = Color(0xCC090F1A),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.align(Alignment.Center)
+                    ) {
+                        Text(
+                            text = toast,
+                            color = NasaqTeal,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                        )
+                    }
                 }
             }
         }
@@ -210,27 +407,69 @@ fun MediaGalleryScreen(initialVideoUri: String? = null, initialPositionMs: Long 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(220.dp)
+                        .height(230.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(Color.Black)
                         .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(18.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (selectedVideoUri != null) {
+                    if (selectedVideoUri != null && !isFullscreen) {
                         AndroidView(
                             factory = { ctx ->
                                 PlayerView(ctx).apply {
                                     player = exoPlayer
                                     useController = true
+                                    this.resizeMode = resizeMode
+                                    setFullscreenButtonClickListener { _ ->
+                                        isFullscreen = true
+                                    }
                                 }
+                            },
+                            update = { view ->
+                                view.player = exoPlayer
+                                view.resizeMode = resizeMode
                             },
                             modifier = Modifier.fillMaxSize()
                         )
-                    } else {
+
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    resizeMode = nextResizeMode(resizeMode)
+                                },
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = Color(0xBB090F1A),
+                                    contentColor = Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Text(resizeModeLabel(resizeMode), fontSize = 11.sp)
+                            }
+                            FilledTonalButton(
+                                onClick = { isFullscreen = true },
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = Color(0xCC14B8A6),
+                                    contentColor = Color(0xFF041311)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(Icons.Default.Fullscreen, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("ملء الشاشة", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    } else if (selectedVideoUri == null) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Default.VideoLibrary, null, tint = NasaqTeal, modifier = Modifier.size(40.dp))
                             Spacer(Modifier.height(8.dp))
-                            Text("اختر فيديو من جهازك لتشغيله هنا", color = NasaqMuted, fontSize = 13.sp)
+                            Text("اختر فيديو من جهازك لتشغيله بملء الشاشة", color = NasaqMuted, fontSize = 13.sp)
                             Spacer(Modifier.height(8.dp))
                             Button(onClick = { videoPicker.launch("video/*") }) {
                                 Text("اختيار فيديو")
@@ -436,6 +675,31 @@ fun MediaGalleryScreen(initialVideoUri: String? = null, initialPositionMs: Long 
         }
         item { Spacer(Modifier.height(20.dp)) }
     }
+}
+
+private fun nextResizeMode(current: Int): Int {
+    return when (current) {
+        AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+    }
+}
+
+private fun resizeModeLabel(mode: Int): String {
+    return when (mode) {
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "ملء كامل"
+        AspectRatioFrameLayout.RESIZE_MODE_FILL -> "تمديد"
+        else -> "تناسب"
+    }
+}
+
+private fun Context.findActivity(): Activity? {
+    var ctx: Context? = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
 }
 
 private fun queryDeviceMedia(context: Context): List<MediaEntry> {

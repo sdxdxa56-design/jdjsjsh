@@ -391,6 +391,43 @@ fun ShortcutsAndExitScreen(
             item { Text(msg, color = NasaqTeal, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
         }
 
+        // 6. Developer Support & Direct WhatsApp Admin Link
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF0A241A)), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.SupportAgent, null, tint = Color(0xFF4ADE80))
+                        Spacer(Modifier.width(8.dp))
+                        Text("عن المطور والتواصل المباشر مع الإدارة", fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        "للدعم الفني، المقترحات، أو متابعة التحديثات القادمة تواصل مباشرة مع المشرف عبر واتساب.",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 12.sp
+                    )
+                    Button(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/967775378369"))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF16A34A),
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Chat, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("مراسلة admin عبر واتساب", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
         item { Spacer(Modifier.height(20.dp)) }
     }
 }

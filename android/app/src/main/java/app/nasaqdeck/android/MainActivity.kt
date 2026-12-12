@@ -2,24 +2,36 @@
 
 package app.nasaqdeck.android
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import app.nasaqdeck.android.data.ResumeCheckpoint
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsSheet
+import app.nasaqdeck.android.firebase.ForceUpdateConfig
+import app.nasaqdeck.android.firebase.ForceUpdateManager
+import app.nasaqdeck.android.firebase.NasaqFirebaseMessagingService
+import app.nasaqdeck.android.ui.components.DeveloperAboutDialog
+import app.nasaqdeck.android.ui.components.ForceUpdateBlockerDialog
 import app.nasaqdeck.android.ui.screens.*
 import app.nasaqdeck.android.ui.theme.*
 
@@ -37,6 +49,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                 NasaqDeckTheme {
+                    val context = LocalContext.current
                     val flavorModule = BuildConfig.DEFAULT_MODULE
                     val isStandaloneFlavor = flavorModule != "all"
 
@@ -47,6 +60,33 @@ class MainActivity : ComponentActivity() {
                     }
                     var resumeTarget by remember { mutableStateOf<ResumeCheckpoint?>(null) }
                     var showDiagnostics by remember { mutableStateOf(false) }
+                    var showDeveloperAbout by remember { mutableStateOf(false) }
+                    var forceUpdateConfig by remember { mutableStateOf<ForceUpdateConfig?>(null) }
+
+                    val notifPermLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.RequestPermission()
+                    ) { granted ->
+                        if (granted) {
+                            NasaqFirebaseMessagingService.subscribeAllUsersTopic(context)
+                        }
+                    }
+
+                    LaunchedEffect(Unit) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val hasNotif = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!hasNotif) {
+                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                        ForceUpdateManager.checkForceUpdate(context) { cfg ->
+                            if (cfg.required) {
+                                forceUpdateConfig = cfg
+                            }
+                        }
+                    }
 
                     Scaffold(
                         containerColor = NasaqObsidian,
@@ -64,7 +104,7 @@ class MainActivity : ComponentActivity() {
                                                 else -> "نَسَق دِك | NasaqDeck"
                                             },
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 18.sp
+                                            fontSize = 17.sp
                                         )
                                         Text(
                                             if (isStandaloneFlavor) "أداة مستقلة من منظومة نَسَق دِك"
@@ -76,20 +116,34 @@ class MainActivity : ComponentActivity() {
                                 },
                                 actions = {
                                     if (!isStandaloneFlavor) {
-                                        TextButton(onClick = { selectedTab = 5 }) {
-                                            Icon(Icons.Default.Wifi, null, tint = NasaqTeal, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("الشبكة", color = NasaqTeal, fontSize = 12.sp)
+                                        TextButton(
+                                            onClick = { selectedTab = 5 },
+                                            contentPadding = PaddingValues(horizontal = 6.dp)
+                                        ) {
+                                            Icon(Icons.Default.Wifi, null, tint = NasaqTeal, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(3.dp))
+                                            Text("الشبكة", color = NasaqTeal, fontSize = 11.sp)
                                         }
-                                        TextButton(onClick = { selectedTab = 6 }) {
-                                            Icon(Icons.Default.Apps, null, tint = NasaqGold, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("تطبيقات", color = NasaqGold, fontSize = 12.sp)
+                                        TextButton(
+                                            onClick = { selectedTab = 6 },
+                                            contentPadding = PaddingValues(horizontal = 6.dp)
+                                        ) {
+                                            Icon(Icons.Default.Apps, null, tint = NasaqGold, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(3.dp))
+                                            Text("تطبيقات", color = NasaqGold, fontSize = 11.sp)
                                         }
                                     }
+                                    IconButton(onClick = { showDeveloperAbout = true }) {
+                                        Icon(
+                                            Icons.Default.SupportAgent,
+                                            contentDescription = "المطور",
+                                            tint = NasaqTeal,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                     if (BuildConfig.TEMP_DIAGNOSTICS_ENABLED) {
-                                        TextButton(onClick = { showDiagnostics = true }) {
-                                            Icon(Icons.Default.BugReport, null, tint = NasaqGold, modifier = Modifier.size(18.dp))
+                                        IconButton(onClick = { showDiagnostics = true }) {
+                                            Icon(Icons.Default.BugReport, contentDescription = "فحص", tint = NasaqGold, modifier = Modifier.size(18.dp))
                                         }
                                     }
                                 },
@@ -174,6 +228,14 @@ class MainActivity : ComponentActivity() {
                                 TempDiagnosticsSheet(onDismiss = { showDiagnostics = false })
                             }
                         }
+                    }
+
+                    if (showDeveloperAbout) {
+                        DeveloperAboutDialog(onDismiss = { showDeveloperAbout = false })
+                    }
+
+                    forceUpdateConfig?.takeIf { it.required }?.let { cfg ->
+                        ForceUpdateBlockerDialog(config = cfg)
                     }
                 }
             }

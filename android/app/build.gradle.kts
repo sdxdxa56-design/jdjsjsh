@@ -23,8 +23,8 @@ android {
         applicationId = "app.nasaqdeck.android"
         minSdk = 21
         targetSdk = 35
-        versionCode = 10001
-        versionName = "1.0.0"
+        versionCode = 10002
+        versionName = "1.1.0"
 
         multiDexEnabled = true
         vectorDrawables {
@@ -172,5 +172,21 @@ dependencies {
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // Firebase SDK (BoM 33.16.0 preserves minSdk 21 compatibility across Android 5.0 - 15)
+    implementation(platform("com.google.firebase:firebase-bom:33.16.0"))
+    implementation("com.google.firebase:firebase-analytics")
+    implementation("com.google.firebase:firebase-messaging")
+    implementation("com.google.firebase:firebase-config")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
+}
+
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+    tasks.configureEach {
+        if (name.endsWith("GoogleServices") && !name.equals("processFullReleaseGoogleServices", ignoreCase = true)) {
+            enabled = false
+        }
+    }
 }
