@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "568927561184",
+    "project_id": "nsrdekeks",
+    "storage_bucket": "nsrdekeks.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:568927561184:android:af992a71aaefd2976cf785",
+        "android_client_info": {
+          "package_name": "app.nasaqdeck.android"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC_fb8_iyImySPhCh1o6yaHyCCQ-QLtUBE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
