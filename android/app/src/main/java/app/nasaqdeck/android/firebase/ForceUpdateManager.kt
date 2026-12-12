@@ -11,8 +11,11 @@ import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
 import com.google.firebase.FirebaseApp
 import com.google.firebase.remoteconfig.FirebaseRemoteConfig
 import com.google.firebase.remoteconfig.remoteConfigSettings
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -22,8 +25,8 @@ data class ForceUpdateConfig(
     val required: Boolean = false,
     val minVersionCode: Long = BuildConfig.VERSION_CODE.toLong(),
     val latestVersionName: String = BuildConfig.VERSION_NAME,
-    val apkDownloadUrl: String = DEFAULT_APK_URL,
-    val apkpureStoreUrl: String = DEFAULT_APKPURE_URL,
+    val apkDownloadUrl: String = ForceUpdateManager.DEFAULT_APK_URL,
+    val apkpureStoreUrl: String = ForceUpdateManager.DEFAULT_APKPURE_URL,
     val releaseNotes: String = "يتوفر إصدار جديد من تطبيق نَسَق دِك يتضمن تحسينات مهمة ويجب التحديث للمتابعة."
 )
 
@@ -34,6 +37,8 @@ object ForceUpdateManager {
         "https://apkpure.com/ar/p/app.nasaqdeck.android"
     const val DEVELOPER_APKPURE_URL =
         "https://developer.apkpure.com"
+    private const val UPDATE_MANIFEST_URL =
+        "https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/update-manifest.json"
 
     private const val PREF_NAME = "nasaq_force_update_prefs"
     private const val KEY_REFRESH_NEEDED = "refresh_needed"
@@ -50,7 +55,7 @@ object ForceUpdateManager {
         onResult: (ForceUpdateConfig) -> Unit
     ) {
         if (FirebaseApp.getApps(context).isEmpty()) {
-            onResult(ForceUpdateConfig(required = false))
+            checkRepoManifestFallback(onResult)
             return
         }
 
@@ -86,20 +91,65 @@ object ForceUpdateManager {
                         "FORCE_UPDATE",
                         "RemoteConfig checked (enabled=$enabled, minCode=$minCode, current=${BuildConfig.VERSION_CODE}, required=$mustUpdate)"
                     )
-                    onResult(
-                        ForceUpdateConfig(
-                            required = mustUpdate,
-                            minVersionCode = minCode,
-                            latestVersionName = versionName,
-                            apkDownloadUrl = apkUrl,
-                            apkpureStoreUrl = apkpureUrl,
-                            releaseNotes = notes
+                    if (mustUpdate) {
+                        onResult(
+                            ForceUpdateConfig(
+                                required = true,
+                                minVersionCode = minCode,
+                                latestVersionName = versionName,
+                                apkDownloadUrl = apkUrl,
+                                apkpureStoreUrl = apkpureUrl,
+                                releaseNotes = notes
+                            )
                         )
-                    )
+                    } else {
+                        checkRepoManifestFallback(onResult)
+                    }
                 }
         }.onFailure { err ->
             TempDiagnosticsInspector.logError("FORCE_UPDATE", "Remote Config fetch failed", err)
-            onResult(ForceUpdateConfig(required = false))
+            checkRepoManifestFallback(onResult)
+        }
+    }
+
+    private fun checkRepoManifestFallback(onResult: (ForceUpdateConfig) -> Unit) {
+        CoroutineScope(Dispatchers.IO).launch {
+            val result = runCatching {
+                val conn = (URL(UPDATE_MANIFEST_URL).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8_000
+                    readTimeout = 8_000
+                    useCaches = false
+                }
+                if (conn.responseCode !in 200..299) {
+                    conn.disconnect()
+                    return@runCatching ForceUpdateConfig(required = false)
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                val json = JSONObject(body)
+                val enabled = json.optBoolean("forceUpdate", false)
+                val minCode = json.optLong("minRequiredVersionCode", BuildConfig.VERSION_CODE.toLong())
+                val versionName = json.optString("latestVersionName", BuildConfig.VERSION_NAME)
+                val apkUrl = json.optString("apkDownloadUrl", DEFAULT_APK_URL).ifBlank { DEFAULT_APK_URL }
+                val apkpureUrl = json.optString("apkpureStoreUrl", DEFAULT_APKPURE_URL).ifBlank { DEFAULT_APKPURE_URL }
+                val notes = json.optString(
+                    "releaseNotes",
+                    "يتوفر إصدار جديد من تطبيق نَسَق دِك ويجب التحديث للاستمرار."
+                )
+                val mustUpdate = enabled && minCode > BuildConfig.VERSION_CODE.toLong()
+                ForceUpdateConfig(
+                    required = mustUpdate,
+                    minVersionCode = minCode,
+                    latestVersionName = versionName,
+                    apkDownloadUrl = apkUrl,
+                    apkpureStoreUrl = apkpureUrl,
+                    releaseNotes = notes
+                )
+            }.getOrElse { ForceUpdateConfig(required = false) }
+
+            withContext(Dispatchers.Main) {
+                onResult(result)
+            }
         }
     }
 

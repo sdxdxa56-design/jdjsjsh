@@ -84,7 +84,7 @@ fun ForceUpdateBlockerDialog(config: ForceUpdateConfig) {
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = if (downloadedApkFile != null) Icons.Default.InstallMobile else Icons.Default.ArrowDownward,
+                            imageVector = if (downloadedApkFile != null) Icons.Default.SystemUpdate else Icons.Default.ArrowDownward,
                             contentDescription = "تنزيل التحديث",
                             tint = NasaqTeal,
                             modifier = Modifier.size(36.dp)
@@ -181,7 +181,7 @@ fun ForceUpdateBlockerDialog(config: ForceUpdateConfig) {
                                 .fillMaxWidth()
                                 .height(52.dp)
                         ) {
-                            Icon(Icons.Default.InstallMobile, null, Modifier.size(20.dp))
+                            Icon(Icons.Default.SystemUpdate, null, Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("تثبيت التحديث الجديد الآن ✓", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         }
