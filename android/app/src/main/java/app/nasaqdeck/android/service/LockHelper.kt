@@ -46,13 +46,19 @@ class SleepLockAccessibilityService : AccessibilityService() {
 class NasaqDeviceAdminReceiver : DeviceAdminReceiver()
 
 object LockHelper {
-    fun canLockAutomatically(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && SleepLockAccessibilityService.instance != null) {
-            return true
-        }
+    fun isDeviceAdminActive(context: Context): Boolean {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val comp = ComponentName(context, NasaqDeviceAdminReceiver::class.java)
         return dpm.isAdminActive(comp)
+    }
+
+    fun isAccessibilityActive(): Boolean {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            SleepLockAccessibilityService.instance != null
+    }
+
+    fun canLockAutomatically(context: Context): Boolean {
+        return isAccessibilityActive() || isDeviceAdminActive(context)
     }
 
     fun lockPhoneNow(context: Context): Boolean {
@@ -64,7 +70,7 @@ object LockHelper {
                 return true
             }
         }
-        // 2. Fallback to DevicePolicyManager.lockNow() (works on Android 5.0 - 8.1 and newer if admin enabled)
+        // 2. DevicePolicyManager.lockNow() (works 1-tap on Xiaomi MIUI & Android 5.0 - 15)
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val comp = ComponentName(context, NasaqDeviceAdminReceiver::class.java)
         if (dpm.isAdminActive(comp)) {
@@ -76,22 +82,49 @@ object LockHelper {
         return false
     }
 
-    fun openLockPermissionSettings(context: Context) {
-        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-        } else {
-            Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
-                putExtra(
-                    DevicePolicyManager.EXTRA_DEVICE_ADMIN,
-                    ComponentName(context, NasaqDeviceAdminReceiver::class.java)
-                )
-                putExtra(
-                    DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                    "تفعيل القفل التلقائي عند انتهاء مؤقت الفيديو"
-                )
-            }
+    fun requestDeviceAdmin(context: Context) {
+        val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+            putExtra(
+                DevicePolicyManager.EXTRA_DEVICE_ADMIN,
+                ComponentName(context, NasaqDeviceAdminReceiver::class.java)
+            )
+            putExtra(
+                DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                "تفعيل القفل التلقائي لإغلاق شاشة الهاتف بعد انتهاء مؤقت الفيديو أو المؤقت العائم."
+            )
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        runCatching {
+            context.startActivity(intent)
+        }.onFailure { err ->
+            TempDiagnosticsInspector.logError("LOCK_PERM", "Failed launching Device Admin prompt", err)
+            openAccessibilitySettings(context)
+        }
+    }
+
+    fun openAccessibilitySettings(context: Context) {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun openAppDetailsSettings(context: Context) {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            android.net.Uri.fromParts("package", context.packageName, null)
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun openLockPermissionSettings(context: Context) {
+        // Prefer 1-tap Device Admin first (works cleanly on Xiaomi MIUI/HyperOS without Restricted Settings block)
+        if (!isDeviceAdminActive(context)) {
+            requestDeviceAdmin(context)
+        } else {
+            openAccessibilitySettings(context)
+        }
     }
 }

@@ -32,7 +32,7 @@ data class ForceUpdateConfig(
 
 object ForceUpdateManager {
     const val DEFAULT_APK_URL =
-        "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.1.0-release.apk"
+        "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.2.0-release.apk"
     const val DEFAULT_APKPURE_URL =
         "https://apkpure.com/ar/p/app.nasaqdeck.android"
     const val DEVELOPER_APKPURE_URL =
@@ -54,6 +54,10 @@ object ForceUpdateManager {
         context: Context,
         onResult: (ForceUpdateConfig) -> Unit
     ) {
+        if (BuildConfig.DEFAULT_MODULE == "admin") {
+            onResult(ForceUpdateConfig(required = false))
+            return
+        }
         if (FirebaseApp.getApps(context).isEmpty()) {
             checkRepoManifestFallback(onResult)
             return

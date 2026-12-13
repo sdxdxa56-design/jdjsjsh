@@ -22,7 +22,9 @@ class NasaqApplication : MultiDexApplication() {
             TempDiagnosticsInspector.logError("PDFBOX_INIT", "Failed to initialize PDFBoxResourceLoader", err)
         }
         createNotificationChannels()
-        NasaqFirebaseMessagingService.subscribeAllUsersTopic(this)
+        if (BuildConfig.DEFAULT_MODULE != "admin") {
+            NasaqFirebaseMessagingService.subscribeAllUsersTopic(this)
+        }
     }
 
     private fun createNotificationChannels() {

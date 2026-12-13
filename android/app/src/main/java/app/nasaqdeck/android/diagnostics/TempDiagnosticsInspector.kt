@@ -140,19 +140,28 @@ object TempDiagnosticsInspector {
             Settings.canDrawOverlays(context)
         } else true
 
+        val lockMethod = when {
+            LockHelper.isAccessibilityActive() -> "مفعّل (إمكانية الوصول)"
+            LockHelper.isDeviceAdminActive(context) -> "مفعّل (مسؤول الجهاز)"
+            else -> "يتطلب التفعيل"
+        }
         val lockOk = LockHelper.canLockAutomatically(context)
+        val exactAlarmOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+            am.canScheduleExactAlarms()
+        } else true
         val errorCount = events.count { it.level == "ERROR" || it.level == "FATAL_PREV" }
 
         return listOf(
             ModuleHealthCheck(
                 "1. مشغل الفيديو وقفل الشاشة",
                 if (mediaPerm && lockOk) "PASS" else "WARN",
-                "الوسائط=${if (mediaPerm) "ممنوح" else "ناقص"} | قفل تلقائي=${if (lockOk) "مفعّل" else "يتطلب تفعيل إمكانية الوصول أو المسؤول"}"
+                "الوسائط=${if (mediaPerm) "ممنوح" else "ناقص"} | قفل تلقائي=$lockMethod"
             ),
             ModuleHealthCheck(
                 "2. منبه المهام برنين المكالمة",
-                "PASS",
-                "AlarmManager جاهز (API ${Build.VERSION.SDK_INT})"
+                if (exactAlarmOk) "PASS" else "WARN",
+                if (exactAlarmOk) "AlarmManager الدقيق جاهز (API ${Build.VERSION.SDK_INT})" else "يتطلب إذن المنبه الدقيق"
             ),
             ModuleHealthCheck(
                 "3. ماسح الكاميرا بدون حفظ",

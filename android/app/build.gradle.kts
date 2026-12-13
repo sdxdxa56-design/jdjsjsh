@@ -23,8 +23,8 @@ android {
         applicationId = "app.nasaqdeck.android"
         minSdk = 21
         targetSdk = 35
-        versionCode = 10002
-        versionName = "1.1.0"
+        versionCode = 10003
+        versionName = "1.2.0"
 
         multiDexEnabled = true
         vectorDrawables {
@@ -76,6 +76,12 @@ android {
             applicationId = "app.nasaqdeck.mikrotik"
             resValue("string", "app_name", "عارض مايكروتك نَسَق")
             buildConfigField("String", "DEFAULT_MODULE", "\"mikrotik\"")
+        }
+        create("admin") {
+            dimension = "edition"
+            applicationId = "app.nasaqdeck.admin"
+            resValue("string", "app_name", "إدارة نَسَق دِك | NasaqAdmin")
+            buildConfigField("String", "DEFAULT_MODULE", "\"admin\"")
         }
     }
 
