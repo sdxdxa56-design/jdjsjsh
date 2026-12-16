@@ -65,8 +65,16 @@ class NasaqApplication : MultiDexApplication() {
                 enableVibration(true)
             }
 
+            val aiAssistantChannel = NotificationChannel(
+                CHANNEL_AI_ASSISTANT,
+                "مساعد الذكاء الاصطناعي العائم Pro",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "الدائرة العائمة لقراءة الشاشة والتحكم الذكي عبر Gemini"
+            }
+
             nm.createNotificationChannels(
-                listOf(alarmChannel, timerChannel, screenshotChannel, announcementsChannel)
+                listOf(alarmChannel, timerChannel, screenshotChannel, announcementsChannel, aiAssistantChannel)
             )
         }
     }
@@ -76,5 +84,6 @@ class NasaqApplication : MultiDexApplication() {
         const val CHANNEL_OVERLAY_TIMER = "nasaq_overlay_timer_v1"
         const val CHANNEL_SCREENSHOT_TAG = "nasaq_screenshot_tag_v1"
         const val CHANNEL_ANNOUNCEMENTS = "nasaq_announcements_v1"
+        const val CHANNEL_AI_ASSISTANT = "nasaq_ai_assistant_v1"
     }
 }

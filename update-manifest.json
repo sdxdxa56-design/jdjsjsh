@@ -1,8 +1,8 @@
 {
   "forceUpdate": false,
-  "minRequiredVersionCode": 10003,
-  "latestVersionName": "1.2.0",
-  "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.2.0-release.apk",
+  "minRequiredVersionCode": 10004,
+  "latestVersionName": "1.3.0",
+  "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.3.0-release.apk",
   "apkpureStoreUrl": "https://apkpure.com/ar/p/app.nasaqdeck.android",
-  "releaseNotes": "يتوفر إصدار جديد من نَسَق دِك (v1.2.0) ببوابة الصلاحيات الكاملة، قفل الشاشة التلقائي بضغطة واحدة، وتحسينات مهمة."
+  "releaseNotes": "يتوفر إصدار جديد من نَسَق دِك (v1.3.0) مع نسخة Pro بالمساعد الذكي العائم وتحسينات مهمة."
 }

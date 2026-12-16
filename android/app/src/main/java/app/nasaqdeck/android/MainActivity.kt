@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
                                                 when {
                                                     isAdminFlavor -> "تطبيق المطور المستقل (الإشعارات والتحديث الإجباري)"
                                                     isStandaloneFlavor -> "أداة مستقلة من منظومة نَسَق دِك"
+                                                    BuildConfig.IS_PRO_EDITION -> "مساعد الوسائط والمهام والذكاء العائم Pro"
                                                     else -> "مساعد الوسائط والمهام والأدوات الذكية"
                                                 },
                                                 fontSize = 11.sp,
@@ -133,6 +134,16 @@ class MainActivity : ComponentActivity() {
                                     },
                                     actions = {
                                         if (!isStandaloneFlavor) {
+                                            if (BuildConfig.IS_PRO_EDITION) {
+                                                TextButton(
+                                                    onClick = { selectedTab = 9 },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp)
+                                                ) {
+                                                    Icon(Icons.Default.AutoAwesome, null, tint = NasaqGold, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(3.dp))
+                                                    Text("الذكي", color = NasaqGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
                                             TextButton(
                                                 onClick = { selectedTab = 5 },
                                                 contentPadding = PaddingValues(horizontal = 6.dp)
@@ -219,7 +230,8 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         onOpenMikrotikPortal = { selectedTab = 5 },
-                                        onOpenStandaloneModules = { selectedTab = 6 }
+                                        onOpenStandaloneModules = { selectedTab = 6 },
+                                        onOpenProAi = { selectedTab = 9 }
                                     )
                                     4 -> PdfVoiceReaderScreen(
                                         initialPdfUri = resumeTarget?.takeIf { it.type == "pdf" }?.uriString,
@@ -236,6 +248,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                     7 -> StandaloneTimerScreen()
                                     8 -> if (isAdminFlavor) AdminControlScreen() else MediaGalleryScreen()
+                                    9 -> if (BuildConfig.IS_PRO_EDITION) ProAiAssistantScreen() else MediaGalleryScreen()
                                 }
                             }
 
@@ -283,6 +296,7 @@ private fun mapModuleKeyToTab(key: String): Int {
         "standalone" -> 6
         "timer" -> 7
         "admin" -> 8
+        "pro_ai" -> 9
         else -> 0
     }
 }

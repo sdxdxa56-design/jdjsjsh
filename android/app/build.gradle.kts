@@ -23,8 +23,8 @@ android {
         applicationId = "app.nasaqdeck.android"
         minSdk = 21
         targetSdk = 35
-        versionCode = 10003
-        versionName = "1.2.0"
+        versionCode = 10004
+        versionName = "1.3.0"
 
         multiDexEnabled = true
         vectorDrawables {
@@ -37,6 +37,7 @@ android {
         // Removable temporary diagnostics flag (set to false or delete diagnostics/ when requested)
         buildConfigField("boolean", "TEMP_DIAGNOSTICS_ENABLED", "true")
         buildConfigField("String", "DEFAULT_MODULE", "\"all\"")
+        buildConfigField("boolean", "IS_PRO_EDITION", "false")
     }
 
     flavorDimensions += "edition"
@@ -46,6 +47,14 @@ android {
             applicationId = "app.nasaqdeck.android"
             resValue("string", "app_name", "نَسَق دِك | NasaqDeck")
             buildConfigField("String", "DEFAULT_MODULE", "\"all\"")
+            buildConfigField("boolean", "IS_PRO_EDITION", "false")
+        }
+        create("pro") {
+            dimension = "edition"
+            applicationId = "app.nasaqdeck.android"
+            resValue("string", "app_name", "نَسَق دِك | NasaqDeck")
+            buildConfigField("String", "DEFAULT_MODULE", "\"all\"")
+            buildConfigField("boolean", "IS_PRO_EDITION", "true")
         }
         create("timer") {
             dimension = "edition"
@@ -191,7 +200,11 @@ dependencies {
 if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
     tasks.configureEach {
-        if (name.endsWith("GoogleServices") && !name.equals("processFullReleaseGoogleServices", ignoreCase = true)) {
+        if (
+            name.endsWith("GoogleServices") &&
+            !name.equals("processFullReleaseGoogleServices", ignoreCase = true) &&
+            !name.equals("processProReleaseGoogleServices", ignoreCase = true)
+        ) {
             enabled = false
         }
     }

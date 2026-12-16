@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.nasaqdeck.android.BuildConfig
 import app.nasaqdeck.android.alarm.TaskAlarmScheduler
 import app.nasaqdeck.android.data.NasaqStorage
 import app.nasaqdeck.android.data.ResumeCheckpoint
@@ -38,7 +39,8 @@ import java.util.UUID
 fun ShortcutsAndExitScreen(
     onResumeCheckpoint: (ResumeCheckpoint) -> Unit,
     onOpenMikrotikPortal: () -> Unit = {},
-    onOpenStandaloneModules: () -> Unit = {}
+    onOpenStandaloneModules: () -> Unit = {},
+    onOpenProAi: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val checkpoint = remember { NasaqStorage.loadCheckpoint(context) }
@@ -74,9 +76,32 @@ fun ShortcutsAndExitScreen(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        if (BuildConfig.IS_PRO_EDITION) {
+            item {
+                Spacer(Modifier.height(6.dp))
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF14213D)), shape = RoundedCornerShape(18.dp)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.AutoAwesome, null, tint = NasaqGold)
+                            Spacer(Modifier.width(8.dp))
+                            Text("المساعد الذكي العائم Pro (قراءة الشاشة والتحكم عبر Gemini)", fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            "أضف مفتاح Gemini وشغّل الدائرة العائمة فوق المتصفح لحل مشاكل المواقع وتنفيذ الخطوات على GitHub مع حفظ نفس المحادثة بين الصفحات.",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 12.sp
+                        )
+                        Button(onClick = onOpenProAi, modifier = Modifier.fillMaxWidth()) {
+                            Text("فتح إعدادات وتشغيل الذكي Pro")
+                        }
+                    }
+                }
+            }
+        }
+
         // MikroTik / Wi-Fi Login Fixer Card
         item {
-            Spacer(Modifier.height(6.dp))
+            if (!BuildConfig.IS_PRO_EDITION) Spacer(Modifier.height(6.dp))
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF0E2936)), shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

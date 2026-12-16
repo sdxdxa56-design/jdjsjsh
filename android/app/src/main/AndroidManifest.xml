@@ -133,6 +133,16 @@
                 android:value="screenshot_tagger_watcher" />
         </service>
 
+        <!-- Pro Feature: Floating Gemini AI screen-reading orb & mini chat assistant -->
+        <service
+            android:name=".pro.FloatingAiAssistantService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="floating_ai_screen_assistant" />
+        </service>
+
         <!-- Firebase Cloud Messaging receiver for announcements & force update triggers -->
         <service
             android:name=".firebase.NasaqFirebaseMessagingService"
