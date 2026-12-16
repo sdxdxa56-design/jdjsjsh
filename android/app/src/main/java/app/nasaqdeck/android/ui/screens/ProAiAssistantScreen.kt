@@ -43,8 +43,9 @@ fun ProAiAssistantScreen() {
     var apiKey by remember { mutableStateOf(ProAiStorage.getApiKey(context)) }
     var showKey by remember { mutableStateOf(false) }
     var selectedModel by remember { mutableStateOf(ProAiStorage.getSelectedModel(context)) }
-    var autoExecute by remember { mutableStateOf(ProAiStorage.isAutoExecute(context)) }
+    var requireGrantBeforeRun by remember { mutableStateOf(!ProAiStorage.isAutoExecute(context)) }
     var includeScreenshot by remember { mutableStateOf(ProAiStorage.isIncludeScreenshot(context)) }
+    var targetBrowserUrl by remember { mutableStateOf("https://www.google.com") }
 
     var testingKey by remember { mutableStateOf(false) }
     var statusNotice by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
@@ -70,6 +71,8 @@ fun ProAiAssistantScreen() {
         floatingRunning = FloatingAiAssistantService.isRunning
         sessions = ProAiStorage.loadSessions(context)
         activeSessionId = ProAiStorage.getOrCreateActiveSession(context).id
+        selectedModel = ProAiStorage.getSelectedModel(context)
+        requireGrantBeforeRun = !ProAiStorage.isAutoExecute(context)
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -104,9 +107,9 @@ fun ProAiAssistantScreen() {
         }
         floatingRunning = true
         statusNotice = true to if (accessibilityActive) {
-            "تم تشغيل الدائرة العائمة ✦ انتقل للمتصفح أو GitHub واضغط عليها لقراءة الصفحة فوراً."
+            "تم تشغيل الدائرة العائمة ✦ افتح أي موقع في المتصفح واضغط عليها للتحاور وقراءة الصفحة."
         } else {
-            "تم تشغيل الدائرة العائمة، لكن يرجى تفعيل «إمكانية الوصول» لتتمكن من قراءة الصفحات وتعبئة الفراغات."
+            "تم تشغيل الدائرة العائمة، لكن يرجى تفعيل «إمكانية الوصول» لتقرأ جميع المواقع وتتحرك داخلها."
         }
     }
 
@@ -135,7 +138,7 @@ fun ProAiAssistantScreen() {
                         )
                     }
                     Text(
-                        "دائرة عائمة تبقى معك داخل المتصفح وتطبيقاتك: بمجرد الضغط عليها تقرأ الشاشة الحالية وتحل المشاكل البرمجية أو تنفّذ التعليمات وتملأ الحقول على GitHub والمواقع مع حفظ نفس المحادثة بين الصفحات.",
+                        "يعمل على جميع المواقع في أي متصفح (Chrome وغيره) وعلى تطبيقات الهاتف: تحاور معه أولاً ليفهم فكرتك ويقرأ الصفحة، ثم يظهر لك زر «منح الإذن والتنفيذ» لتشغيل الخطوات بموافقتك فقط مع حفظ نفس المحادثة.",
                         fontSize = 12.sp,
                         color = Color(0xFFCBD5E1),
                         lineHeight = 18.sp
@@ -144,7 +147,7 @@ fun ProAiAssistantScreen() {
             }
         }
 
-        // Launch / Stop Floating Circle Action Card
+        // Launch / Stop Floating Circle + Universal Browser Launcher
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = NasaqSurface),
@@ -191,22 +194,34 @@ fun ProAiAssistantScreen() {
                         }
                     }
 
+                    OutlinedTextField(
+                        value = targetBrowserUrl,
+                        onValueChange = { targetBrowserUrl = it },
+                        label = { Text("افتح أي رابط موقع في المتصفح مع الدائرة") },
+                        placeholder = { Text("https://...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
                     OutlinedButton(
                         onClick = {
                             if (!floatingRunning) startFloatingOrb(expandImmediately = false)
-                            AccessibilityScreenAgent.openUrlInBrowser(context, "https://github.com")
+                            AccessibilityScreenAgent.openUrlInBrowser(
+                                context,
+                                targetBrowserUrl.ifBlank { "https://www.google.com" }
+                            )
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Default.OpenInBrowser, null, Modifier.size(16.dp), tint = NasaqGold)
                         Spacer(Modifier.width(6.dp))
-                        Text("تشغيل الدائرة وفتح GitHub في المتصفح", fontSize = 12.sp, color = NasaqGold)
+                        Text("تشغيل الدائرة وفتح المتصفح على هذا الموقع", fontSize = 12.sp, color = NasaqGold)
                     }
                 }
             }
         }
 
-        // Permissions Checklist for Screen Reading & Browser Automation
+        // Permissions Checklist
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = NasaqSurface),
@@ -215,7 +230,6 @@ fun ProAiAssistantScreen() {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("صلاحيات قراءة الشاشة والتحكم التلقائي", fontWeight = FontWeight.Bold, fontSize = 14.sp)
 
-                    // 1. Overlay Permission
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -232,7 +246,7 @@ fun ProAiAssistantScreen() {
                             Column {
                                 Text("1. الظهور فوق التطبيقات", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    if (overlayGranted) "مفعّلة ✓" else "مطلوبة لإظهار الدائرة العائمة فوق المتصفح",
+                                    if (overlayGranted) "مفعّلة ✓" else "مطلوبة لإظهار الدائرة العائمة فوق أي متصفح",
                                     fontSize = 11.sp,
                                     color = NasaqMuted
                                 )
@@ -257,7 +271,6 @@ fun ProAiAssistantScreen() {
 
                     HorizontalDivider(color = Color(0xFF1E293B))
 
-                    // 2. Accessibility Service
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -274,7 +287,7 @@ fun ProAiAssistantScreen() {
                             Column {
                                 Text("2. خدمة إمكانية الوصول (Accessibility)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    if (accessibilityActive) "مفعّلة ✓ (قراءة العناصر + اللمس والكتابة)" else "مطلوبة لقراءة صفحات المتصفح وتعبئة الفراغات تلقائياً",
+                                    if (accessibilityActive) "مفعّلة ✓ (قراءة كل المواقع + التنفيذ بعد منحك الإذن)" else "مطلوبة لقراءة صفحات المتصفح وتعبئة الحقول",
                                     fontSize = 11.sp,
                                     color = if (accessibilityActive) Color(0xFF34D399) else Color(0xFFFBBF24)
                                 )
@@ -285,25 +298,6 @@ fun ProAiAssistantScreen() {
                                 onClick = { LockHelper.openAccessibilitySettings(context) },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) { Text("تفعيل", fontSize = 12.sp) }
-                        }
-                    }
-
-                    if (!accessibilityActive) {
-                        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF221A0E))) {
-                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    "في هواتف شاومي/أندرويد 12+: إذا ظهر خيار نَسَق دِك باللون الباهت كـ«إعداد مقيّد»، افتح معلومات التطبيق واضغط القائمة بالزاوية ثم «السماح بالإعدادات المقيدة».",
-                                    fontSize = 11.sp,
-                                    color = NasaqGold,
-                                    lineHeight = 16.sp
-                                )
-                                OutlinedButton(
-                                    onClick = { LockHelper.openAppDetailsSettings(context) },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("فتح معلومات التطبيق للسماح بالإعدادات المقيدة", fontSize = 11.sp)
-                                }
-                            }
                         }
                     }
                 }
@@ -371,7 +365,7 @@ fun ProAiAssistantScreen() {
                         }
                     }
 
-                    Text("اختر نموذج Gemini:", fontSize = 12.sp, color = NasaqMuted)
+                    Text("اختر نموذج Gemini المحدّث:", fontSize = 12.sp, color = NasaqMuted)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         ProAiStorage.AVAILABLE_MODELS.forEach { (modelId, label) ->
                             val isSelected = selectedModel == modelId
@@ -392,12 +386,12 @@ fun ProAiAssistantScreen() {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("تنفيذ الأوامر تلقائياً على الشاشة", fontSize = 12.sp)
+                        Text("إظهار زر «منح الإذن» قبل كل تنفيذ", fontSize = 12.sp, color = NasaqTeal)
                         Switch(
-                            checked = autoExecute,
+                            checked = requireGrantBeforeRun,
                             onCheckedChange = {
-                                autoExecute = it
-                                ProAiStorage.setAutoExecute(context, it)
+                                requireGrantBeforeRun = it
+                                ProAiStorage.setAutoExecute(context, !it)
                             }
                         )
                     }

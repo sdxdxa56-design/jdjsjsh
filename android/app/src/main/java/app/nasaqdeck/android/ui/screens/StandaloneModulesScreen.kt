@@ -46,7 +46,7 @@ private val STANDALONE_MODULES = listOf(
         defaultAppName = "مؤقت نَسَق العائم والقفل",
         description = "مؤقت يظهر فوق أي تطبيق مع خيار إغلاق وقفل الهاتف تلقائياً عند انتهاء المدة.",
         packageId = "app.nasaqdeck.timer",
-        apkAssetName = "NasaqDeck-timer-v1.3.0-release.apk",
+        apkAssetName = "NasaqDeck-timer-v1.3.1-release.apk",
         icon = Icons.Default.Timer
     ),
     StandaloneModuleSpec(
@@ -54,7 +54,7 @@ private val STANDALONE_MODULES = listOf(
         defaultAppName = "قارئ نَسَق العربي",
         description = "قارئ كتب PDF العربية والإنجليزية (يدعم الكتب المصورة OCR) بصوت هادئ.",
         packageId = "app.nasaqdeck.pdf",
-        apkAssetName = "NasaqDeck-pdf-v1.3.0-release.apk",
+        apkAssetName = "NasaqDeck-pdf-v1.3.1-release.apk",
         icon = Icons.Default.MenuBook
     ),
     StandaloneModuleSpec(
@@ -62,7 +62,7 @@ private val STANDALONE_MODULES = listOf(
         defaultAppName = "ماسح نَسَق المباشر",
         description = "قارئ أرقام ورموز Wi-Fi والشحنات بالفلاش والتكبير بالإصبعين دون حفظ صورة.",
         packageId = "app.nasaqdeck.scanner",
-        apkAssetName = "NasaqDeck-scanner-v1.3.0-release.apk",
+        apkAssetName = "NasaqDeck-scanner-v1.3.1-release.apk",
         icon = Icons.Default.QrCodeScanner
     ),
     StandaloneModuleSpec(
@@ -70,7 +70,7 @@ private val STANDALONE_MODULES = listOf(
         defaultAppName = "منبه مهام نَسَق",
         description = "جدولة المهام بالتاريخ والوقت مع رنين مكالمات متواصل حتى تضغط إيقاف.",
         packageId = "app.nasaqdeck.tasks",
-        apkAssetName = "NasaqDeck-tasks-v1.3.0-release.apk",
+        apkAssetName = "NasaqDeck-tasks-v1.3.1-release.apk",
         icon = Icons.Default.Alarm
     ),
     StandaloneModuleSpec(
@@ -78,7 +78,7 @@ private val STANDALONE_MODULES = listOf(
         defaultAppName = "عارض مايكروتك نَسَق",
         description = "فتح صفحة كروت شبكات Wi-Fi مباشرة بدون شاشة بيضاء أو الروبوت الأخضر.",
         packageId = "app.nasaqdeck.mikrotik",
-        apkAssetName = "NasaqDeck-mikrotik-v1.3.0-release.apk",
+        apkAssetName = "NasaqDeck-mikrotik-v1.3.1-release.apk",
         icon = Icons.Default.Wifi
     ),
     StandaloneModuleSpec(

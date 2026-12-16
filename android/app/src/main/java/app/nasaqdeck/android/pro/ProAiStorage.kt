@@ -42,17 +42,18 @@ object ProAiStorage {
     private const val PREF_NAME = "nasaq_pro_ai_prefs_v1"
     private const val KEY_API_KEY = "gemini_api_key"
     private const val KEY_MODEL = "gemini_model"
-    private const val KEY_AUTO_EXECUTE = "auto_execute_actions"
+    private const val KEY_AUTO_EXECUTE_V2 = "auto_execute_without_grant_v2"
     private const val KEY_INCLUDE_SCREENSHOT = "include_screenshot"
     private const val KEY_SESSIONS = "ai_chat_sessions_json"
     private const val KEY_ACTIVE_SESSION_ID = "active_session_id"
 
-    const val DEFAULT_MODEL = "gemini-2.5-flash"
+    const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
     val AVAILABLE_MODELS = listOf(
-        "gemini-2.5-flash" to "Gemini 2.5 Flash (سريع ومتوازن — موصى به)",
-        "gemini-2.5-pro" to "Gemini 2.5 Pro (تحليل برمجي عميق)",
-        "gemini-4-hydrogen" to "Gemini 4 Hydrogen (الأحدث إذا كان متاحاً بحسابك)"
+        "gemini-3.5-flash-lite" to "Gemini 3.5 Flash Lite (سريع ومجاني — موصى به)",
+        "gemini-3.8-flash" to "Gemini 3.8 Flash (ذكي ومتوازن لجميع المواقع)",
+        "gemini-4-hydrogen" to "Gemini 4 Hydrogen (الجيل الرابع السريع)",
+        "gemini-4-neon" to "Gemini 4 Neon (تحليل برمجي عميق)"
     )
 
     private fun prefs(context: Context) =
@@ -65,18 +66,29 @@ object ProAiStorage {
         prefs(context).edit().putString(KEY_API_KEY, key.trim()).apply()
     }
 
-    fun getSelectedModel(context: Context): String =
-        prefs(context).getString(KEY_MODEL, DEFAULT_MODEL)?.ifBlank { DEFAULT_MODEL } ?: DEFAULT_MODEL
+    fun getSelectedModel(context: Context): String {
+        val raw = prefs(context).getString(KEY_MODEL, DEFAULT_MODEL)?.trim().orEmpty()
+        val migrated = when (raw) {
+            "", "gemini-2.5-flash", "gemini-1.5-flash", "gemini-2.0-flash" -> "gemini-3.5-flash-lite"
+            "gemini-2.5-pro", "gemini-1.5-pro", "gemini-2.0-pro" -> "gemini-3.8-flash"
+            else -> raw
+        }
+        if (migrated != raw) {
+            saveSelectedModel(context, migrated)
+        }
+        return migrated
+    }
 
     fun saveSelectedModel(context: Context, model: String) {
         prefs(context).edit().putString(KEY_MODEL, model.trim().ifBlank { DEFAULT_MODEL }).apply()
     }
 
+    // Default false: always converse first and wait for user's "منح الإذن والتنفيذ" tap
     fun isAutoExecute(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_AUTO_EXECUTE, true)
+        prefs(context).getBoolean(KEY_AUTO_EXECUTE_V2, false)
 
     fun setAutoExecute(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_AUTO_EXECUTE, enabled).apply()
+        prefs(context).edit().putBoolean(KEY_AUTO_EXECUTE_V2, enabled).apply()
     }
 
     fun isIncludeScreenshot(context: Context): Boolean =

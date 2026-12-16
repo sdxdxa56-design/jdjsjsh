@@ -203,30 +203,47 @@ object AccessibilityScreenAgent {
         )
     }
 
+    private fun isIgnoredPackage(context: Context, pkg: String): Boolean {
+        if (pkg.isBlank()) return true
+        if (pkg == context.packageName) return true
+        if (pkg == "com.android.systemui") return true
+        val lower = pkg.lowercase()
+        return lower.contains("inputmethod") ||
+            lower.contains("gboard") ||
+            lower.contains("swiftkey") ||
+            lower.contains("honeyboard") ||
+            lower.contains("keyboard")
+    }
+
     private fun collectTargetRoots(
         context: Context,
         service: SleepLockAccessibilityService
     ): List<AccessibilityNodeInfo> {
-        val list = mutableListOf<AccessibilityNodeInfo>()
-        val active = service.rootInActiveWindow
-        if (active != null && active.packageName?.toString() != context.packageName) {
-            list.add(active)
-        }
+        val appRoots = mutableListOf<AccessibilityNodeInfo>()
         runCatching {
             val windows = service.windows
             for (win in windows) {
+                if (win.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
                 val root = win.root ?: continue
                 val pkg = root.packageName?.toString().orEmpty()
-                if (pkg == context.packageName || pkg == "com.android.systemui") continue
-                if (list.none { it == root }) {
-                    list.add(root)
+                if (isIgnoredPackage(context, pkg)) continue
+                if (appRoots.none { it == root }) {
+                    appRoots.add(root)
                 }
             }
         }
-        if (list.isEmpty() && active != null) {
-            list.add(active)
+        val active = service.rootInActiveWindow
+        if (active != null) {
+            val pkg = active.packageName?.toString().orEmpty()
+            if (!isIgnoredPackage(context, pkg) && appRoots.none { it == active }) {
+                appRoots.add(0, active)
+            }
         }
-        return list
+        // Prioritize browser windows first if multiple application windows are present
+        return appRoots.sortedByDescending { root ->
+            val pkg = root.packageName?.toString().orEmpty()
+            if (pkg in browserPackages) 2 else 1
+        }
     }
 
     private fun traverseNode(
