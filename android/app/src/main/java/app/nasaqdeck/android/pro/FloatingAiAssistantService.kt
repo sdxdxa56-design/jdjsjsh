@@ -1260,8 +1260,12 @@ class FloatingAiAssistantService : Service() {
             refreshChatStatusAndHeader()
             renderMessagesList()
 
-            if (response.actions.isNotEmpty()) {
-                executeGrantedActions(assistantMsg, autoContinueAfter = true)
+            if (response.actions.isNotEmpty() || response.wantsContinueAfter) {
+                executeGrantedActions(
+                    msg = assistantMsg,
+                    autoContinueAfter = true,
+                    forceContinueAfter = response.wantsContinueAfter
+                )
             }
         } finally {
             withContext(Dispatchers.Main) {
@@ -1273,8 +1277,13 @@ class FloatingAiAssistantService : Service() {
         }
     }
 
-    private fun executeGrantedActions(msg: ProAiMessage, autoContinueAfter: Boolean) {
-        if (isExecutingActions || isChatting || msg.actions.isEmpty()) return
+    private fun executeGrantedActions(
+        msg: ProAiMessage,
+        autoContinueAfter: Boolean,
+        forceContinueAfter: Boolean = false
+    ) {
+        if (isExecutingActions || isChatting) return
+        if (msg.actions.isEmpty() && !forceContinueAfter) return
         val session = currentSession ?: return
 
         if (!AccessibilityScreenAgent.isServiceConnected()) {
@@ -1298,31 +1307,47 @@ class FloatingAiAssistantService : Service() {
         activeTaskJob = serviceScope.launch {
             isExecutingActions = true
             try {
-                renderLiveExecutionPill("⚡ خطوة 1: جاري تنفيذ الخطة...")
-                val (log, hadFailure) = executeActionsBatch(session.id, msg.actions)
-                ProAiStorage.updateLastAssistantExecutionLog(applicationContext, session.id, msg.id, log)
-                currentSession = ProAiStorage.getOrCreateActiveSession(applicationContext)
+                if (msg.actions.isNotEmpty()) {
+                    renderLiveExecutionPill("⚡ خطوة 1: جاري تنفيذ الخطة...")
+                    val (log, hadFailure) = executeActionsBatch(session.id, msg.actions)
+                    ProAiStorage.updateLastAssistantExecutionLog(applicationContext, session.id, msg.id, log)
+                    currentSession = ProAiStorage.getOrCreateActiveSession(applicationContext)
 
-                val shouldContinue = autoContinueAfter && (
-                    hadFailure ||
-                        msg.actions.any { it.type == "open_url" || it.type == "tap_node" || it.type == "scroll" } ||
-                        lastAiWantsContinueHint(msg.text)
-                    )
+                    val shouldContinue = autoContinueAfter && (
+                        forceContinueAfter ||
+                            hadFailure ||
+                            msg.actions.any {
+                                it.type == "open_url" ||
+                                    it.type == "tap_node" ||
+                                    it.type == "tap_xy" ||
+                                    it.type == "scroll" ||
+                                    it.type == "scroll_to_text" ||
+                                    it.submit
+                            } ||
+                            lastAiWantsContinueHint(msg.text)
+                        )
 
-                if (shouldContinue) {
-                    val lastGoal = activeGoalText.ifBlank { "أكمل المهمة السابقة بناءً على النتيجة الظاهرة" }
+                    if (shouldContinue) {
+                        val lastGoal = activeGoalText.ifBlank { "أكمل المهمة السابقة بناءً على النتيجة الظاهرة" }
+                        runMultiStepContinuation(
+                            sessionId = session.id,
+                            goalText = "$lastGoal\n[نتيجة الخطوة 1: $log]",
+                            initialStepIndex = 2
+                        )
+                    } else {
+                        rootFrame?.visibility = View.GONE
+                        delay(700L)
+                        lastScreenCapture = AccessibilityScreenAgent.captureScreen(
+                            applicationContext,
+                            includeScreenshot = ProAiStorage.isIncludeScreenshot(applicationContext)
+                        )
+                    }
+                } else {
+                    val lastGoal = activeGoalText.ifBlank { "أكمل المهمة السابقة بناءً على الشاشة الحالية" }
                     runMultiStepContinuation(
                         sessionId = session.id,
-                        goalText = "$lastGoal\n[نتيجة الخطوة 1: $log]",
+                        goalText = lastGoal,
                         initialStepIndex = 2
-                    )
-                } else {
-                    // Re-scan final state cleanly
-                    rootFrame?.visibility = View.GONE
-                    delay(700L)
-                    lastScreenCapture = AccessibilityScreenAgent.captureScreen(
-                        applicationContext,
-                        includeScreenshot = ProAiStorage.isIncludeScreenshot(applicationContext)
                     )
                 }
             } catch (_: CancellationException) {

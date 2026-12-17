@@ -59,7 +59,7 @@ object ProGeminiClient {
         - ابحث في الشاشة عن خانة الدردشة الخاصة بذلك النموذج (`textarea` / `EditText` لإدخال الرسالة) وزر الإرسال.
         - استخدم `fill_node` لكتابة رسالة شاملة ودقيقة داخل خانة محادثة ذلك النموذج تحتوي على كل ما تم تنفيذه والمفاتيح/الروابط المطلوبة من `الذاكرة المشتركة` و`خزنة الأسرار`، ثم اضغط زر الإرسال الخاص بذلك النموذج (`tap_node` أو `submit:true`)!
 
-الأنواع المدعومة داخل `<nasaq_actions>` (JSON Array فقط):
+الأنواع المدعومة داخل `<nasaq_actions>[...]</nasaq_actions>` (هام جداً: ضع المصفوفة دائماً داخل وسم `<nasaq_actions>` ولا تضعها أبداً داخل ```json بدون الوسم):
 - tap_node: {"type":"tap_node","node_id":رقم,"label":"وصف"}
 - tap_xy: {"type":"tap_xy","x":0.5,"y":0.4,"label":"ضغط بالإحداثيات النسبية 0..1"}
 - fill_node: {"type":"fill_node","node_id":رقم,"text":"النص","submit":false,"label":"وصف"}
@@ -512,13 +512,40 @@ object ProGeminiClient {
     }
 
     private fun parseModelText(raw: String, model: String): ProGeminiResponse {
-        val regex = Regex("<nasaq_actions>\\s*([\\s\\S]*?)\\s*</nasaq_actions>", RegexOption.IGNORE_CASE)
-        val match = regex.find(raw)
+        val tagRegex = Regex("<nasaq_actions>\\s*([\\s\\S]*?)\\s*</nasaq_actions>", RegexOption.IGNORE_CASE)
+        val unclosedTagRegex = Regex("<nasaq_actions>\\s*(\\[[\\s\\S]*)", RegexOption.IGNORE_CASE)
+        val fenceRegex = Regex("```(?:json)?\\s*(\\[[\\s\\S]*?\"type\"\\s*:[\\s\\S]*?\\])\\s*```", RegexOption.IGNORE_CASE)
+        val bareArrayRegex = Regex("(\\[\\s*\\{[\\s\\S]*?\"type\"\\s*:[\\s\\S]*?\\}\\s*\\])", RegexOption.IGNORE_CASE)
+
+        val matchedRegex: Regex?
+        val matchResult: MatchResult?
+        val tagMatch = tagRegex.find(raw)
+        if (tagMatch != null) {
+            matchedRegex = tagRegex
+            matchResult = tagMatch
+        } else {
+            val fenceMatch = fenceRegex.find(raw)
+            if (fenceMatch != null) {
+                matchedRegex = fenceRegex
+                matchResult = fenceMatch
+            } else {
+                val unclosedMatch = unclosedTagRegex.find(raw)
+                if (unclosedMatch != null) {
+                    matchedRegex = unclosedTagRegex
+                    matchResult = unclosedMatch
+                } else {
+                    val bareMatch = bareArrayRegex.find(raw)
+                    matchedRegex = if (bareMatch != null) bareArrayRegex else null
+                    matchResult = bareMatch
+                }
+            }
+        }
+
         val actions = mutableListOf<ProAiAction>()
         var wantsContinue = false
 
-        if (match != null) {
-            val jsonPart = match.groupValues[1]
+        if (matchResult != null) {
+            val jsonPart = matchResult.groupValues[1]
                 .trim()
                 .removePrefix("```json")
                 .removePrefix("```")
@@ -528,17 +555,34 @@ object ProGeminiClient {
                 val arr = JSONArray(jsonPart)
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val type = obj.optString("type", "").trim()
-                    if (type.isBlank()) continue
-                    if (type == "recheck") {
+                    val rawType = obj.optString("type", "").trim().lowercase()
+                    if (rawType.isBlank()) continue
+                    val normalizedType = when (rawType) {
+                        "tap", "click", "press" -> if (obj.has("node_id") || obj.has("nodeId") || obj.has("id")) "tap_node" else "tap_xy"
+                        "fill", "type", "input", "enter_text", "write" -> "fill_node"
+                        "swipe" -> "scroll"
+                        "find_text", "scroll_to" -> "scroll_to_text"
+                        "back" -> "press_back"
+                        "navigate", "open", "goto" -> "open_url"
+                        "wait", "sleep", "delay" -> "wait_ms"
+                        else -> rawType
+                    }
+                    if (normalizedType == "recheck" || normalizedType == "continue") {
                         wantsContinue = true
                         continue
                     }
-                    if (type == "done") continue
+                    if (normalizedType == "done" || normalizedType == "finish") continue
+
+                    val parsedNodeId = when {
+                        obj.has("node_id") && !obj.isNull("node_id") -> obj.optInt("node_id")
+                        obj.has("nodeId") && !obj.isNull("nodeId") -> obj.optInt("nodeId")
+                        obj.has("id") && !obj.isNull("id") -> obj.optInt("id")
+                        else -> null
+                    }
                     actions.add(
                         ProAiAction(
-                            type = type,
-                            nodeId = if (obj.has("node_id") && !obj.isNull("node_id")) obj.optInt("node_id") else null,
+                            type = normalizedType,
+                            nodeId = parsedNodeId,
                             x = if (obj.has("x") && !obj.isNull("x")) obj.optDouble("x").toFloat() else null,
                             y = if (obj.has("y") && !obj.isNull("y")) obj.optDouble("y").toFloat() else null,
                             text = if (obj.has("text") && !obj.isNull("text")) obj.optString("text") else null,
@@ -546,7 +590,7 @@ object ProGeminiClient {
                             direction = obj.optString("direction", "").takeIf { it.isNotBlank() },
                             url = obj.optString("url", "").takeIf { it.isNotBlank() },
                             ms = if (obj.has("ms") && !obj.isNull("ms")) obj.optLong("ms") else null,
-                            label = obj.optString("label", type),
+                            label = obj.optString("label", normalizedType),
                             secretId = obj.optString("secret_id", "").takeIf { it.isNotBlank() },
                             field = obj.optString("field", "").takeIf { it.isNotBlank() },
                             memoryKey = obj.optString("key", "").takeIf { it.isNotBlank() },
@@ -565,8 +609,17 @@ object ProGeminiClient {
             }
         }
 
-        val cleanText = raw.replace(regex, "").trim().ifBlank {
-            if (actions.isNotEmpty()) "جاري تنفيذ ${actions.size} خطوة مباشرة الآن..." else ""
+        val cleanedRaw = if (matchedRegex != null && (actions.isNotEmpty() || wantsContinue)) {
+            raw.replace(matchedRegex, "")
+        } else {
+            raw.replace(tagRegex, "")
+        }
+        val cleanText = cleanedRaw.trim().ifBlank {
+            when {
+                actions.isNotEmpty() -> "جاري تنفيذ ${actions.size} خطوة مباشرة الآن..."
+                wantsContinue -> "جاري الانتقال وفحص الصفحة الحالية..."
+                else -> ""
+            }
         }
 
         return ProGeminiResponse(

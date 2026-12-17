@@ -516,12 +516,21 @@ object AccessibilityScreenAgent {
         val service = SleepLockAccessibilityService.instance ?: return false
         val snap = lastNodes[nodeId] ?: return false
 
+        // Grab live node reference BEFORE tap (Android keeps it bound to the DOM element even if Chrome scrolls on keyboard open)
+        val preTapTarget = withContext(Dispatchers.Main) {
+            findStrictEditableMatching(context, service, snap)
+        }
+
         // Tap precisely inside the target node to focus ONLY this exact field
         tapAbsolute(service, snap.centerX, snap.centerY, durationMs = 95L)
-        delay(280L)
+        delay(380L)
 
-        var filled = withContext(Dispatchers.Main) {
-            val target = findStrictEditableMatching(context, service, snap) ?: return@withContext false
+        var activeTargetRef: AccessibilityNodeInfo? = null
+        val filled = withContext(Dispatchers.Main) {
+            val refreshedPre = preTapTarget?.takeIf { runCatching { it.refresh() }.getOrElse { false } }
+            val target = refreshedPre ?: findStrictEditableMatching(context, service, snap) ?: return@withContext false
+            activeTargetRef = target
+
             runCatching { target.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
             runCatching { target.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
 
@@ -540,7 +549,6 @@ object AccessibilityScreenAgent {
             }
             val setOk = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
             if (setOk) {
-                // On WebViews/React forms, verify text actually landed (or trigger paste if cleared/ignored)
                 target.refresh()
                 val after = target.text?.toString().orEmpty()
                 if (after == text || (text.isNotEmpty() && after.isNotEmpty() && after != snap.text)) {
@@ -564,7 +572,8 @@ object AccessibilityScreenAgent {
         if (filled && submitAfter) {
             delay(200L)
             withContext(Dispatchers.Main) {
-                val target = findStrictEditableMatching(context, service, snap)
+                val target = activeTargetRef?.takeIf { runCatching { it.refresh() }.getOrElse { false } }
+                    ?: findStrictEditableMatching(context, service, snap)
                 if (target != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     runCatching {
                         target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
@@ -765,13 +774,18 @@ object AccessibilityScreenAgent {
         val roots = collectTargetRoots(context, service)
         val r = Rect()
 
-        // 1. Check focused input ONLY if physically inside/near snap bounds (< 100px)
+        // 1. Check focused input if near snap bounds OR aligned in the same X-column after Chrome keyboard scroll
         for (root in roots) {
             val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            if (focused != null && focused.isEditable) {
+            if (focused != null && (focused.isEditable || focused.className?.toString()?.contains("EditText", true) == true)) {
                 focused.getBoundsInScreen(r)
-                val dist = abs(r.centerX() - snap.centerX.toInt()) + abs(r.centerY() - snap.centerY.toInt())
-                if (dist <= 105) return focused
+                val dx = abs(r.centerX() - snap.centerX.toInt())
+                val dy = abs(r.centerY() - snap.centerY.toInt())
+                val dist = dx + dy
+                val sameId = !snap.viewId.isNullOrBlank() && focused.viewIdResourceName == snap.viewId
+                val focusedHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) focused.hintText?.toString() else null
+                val sameHint = !snap.hint.isNullOrBlank() && focusedHint == snap.hint
+                if (dist <= 130 || sameId || sameHint || dx <= 160) return focused
             }
         }
 
@@ -781,17 +795,20 @@ object AccessibilityScreenAgent {
             return byBounds
         }
 
-        // 3. Nearest visible editable node strictly within 130px of target node
+        // 3. Nearest visible editable node matching viewId/hint or within 160px of target node
         var bestEditable: AccessibilityNodeInfo? = null
-        var bestDist = 135
+        var bestDist = 165
         fun walk(node: AccessibilityNodeInfo, depth: Int) {
             if (depth > 30) return
             val isEdit = node.isEditable || node.className?.toString()?.contains("EditText", true) == true
             if (isEdit && node.isVisibleToUser) {
+                val sameId = !snap.viewId.isNullOrBlank() && node.viewIdResourceName == snap.viewId
+                val nodeHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString() else null
+                val sameHint = !snap.hint.isNullOrBlank() && nodeHint == snap.hint
                 node.getBoundsInScreen(r)
                 val dist = abs(r.centerX() - snap.centerX.toInt()) + abs(r.centerY() - snap.centerY.toInt())
-                if (dist < bestDist) {
-                    bestDist = dist
+                if (sameId || sameHint || dist < bestDist) {
+                    bestDist = if (sameId || sameHint) 0 else dist
                     bestEditable = node
                 }
             }
