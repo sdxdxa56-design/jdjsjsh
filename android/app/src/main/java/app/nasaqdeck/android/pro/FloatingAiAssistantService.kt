@@ -562,14 +562,11 @@ class FloatingAiAssistantService : Service() {
         }
 
         val autoToggle = TextView(this).apply {
+            text = "⚡ تنفيذ فوري مباشر"
             textSize = 10.5f
             typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#34D399"))
             setPadding(dp(6), dp(4), dp(6), dp(4))
-            setOnClickListener {
-                val next = !ProAiStorage.isAutoExecute(applicationContext)
-                ProAiStorage.setAutoExecute(applicationContext, next)
-                refreshControlRow()
-            }
         }
         autoExecToggleView = autoToggle
 
@@ -767,10 +764,9 @@ class FloatingAiAssistantService : Service() {
     }
 
     private fun refreshControlRow() {
-        val auto = ProAiStorage.isAutoExecute(applicationContext)
         autoExecToggleView?.apply {
-            text = if (auto) "⚡ تنفيذ تلقائي" else "🛡 زر «منح»"
-            setTextColor(Color.parseColor(if (auto) "#FBBF24" else "#5EEAD4"))
+            text = "⚡ تنفيذ فوري مباشر"
+            setTextColor(Color.parseColor("#34D399"))
         }
         stopJobButton?.visibility = if (isExecutingActions) View.VISIBLE else View.GONE
         sendButton?.alpha = if (isChatting || isExecutingActions) 0.5f else 1f
@@ -1007,8 +1003,8 @@ class FloatingAiAssistantService : Service() {
         if (msgs.isEmpty()) {
             val welcome = TextView(this).apply {
                 text = "مرحباً بك في نَسَق دِك AI Pro.\n" +
-                    "• أعمل على جميع المواقع في أي متصفح مع ربط الأسرار المحفوظة ومخاطبة أي نموذج ذكاء مثل AI Studio.\n" +
-                    "• تحاور معي أولاً لأفهم الفكرة، وعند ظهور زر «منح الإذن والتنفيذ» سأكمل كامل الخطوات عبر الصفحات والمواقع.\n" +
+                    "• أعمل مباشرة فوق جميع المواقع والتطبيقات مع ربط الأسرار المحفوظة ومخاطبة أي نموذج ذكاء مثل AI Studio.\n" +
+                    "• أرسل مهمتك أو سؤالك وسأنفذ الخطوات فوراً بدون إذن أو زر تأكيد، وأواصل تلقائياً عبر الصفحات والمواقع.\n" +
                     "• يمكنك تحريك النافذة أو تصفح الموقع خلفها بحرية."
                 setTextColor(Color.parseColor("#CBD5E1"))
                 textSize = 11.5f
@@ -1112,60 +1108,14 @@ class FloatingAiAssistantService : Service() {
                         setPadding(0, dp(4), 0, 0)
                     }
                     bubble.addView(logTv)
-                } else if (!isExecutingActions && !isChatting) {
-                    val btnRow = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { topMargin = dp(8) }
+                } else if (isExecutingActions) {
+                    val runningTv = TextView(this).apply {
+                        text = "⚡ جاري التنفيذ المباشر الآن..."
+                        textSize = 10.5f
+                        setTextColor(Color.parseColor("#5EEAD4"))
+                        setPadding(0, dp(4), 0, 0)
                     }
-
-                    val grantBtn = TextView(this).apply {
-                        text = "✓ منح الإذن والتنفيذ (${m.actions.size})"
-                        textSize = 11.5f
-                        typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(Color.parseColor("#042F2E"))
-                        background = GradientDrawable().apply {
-                            setColor(Color.parseColor("#14B8A6"))
-                            cornerRadius = dp(9).toFloat()
-                        }
-                        setPadding(dp(12), dp(6), dp(12), dp(6))
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { marginEnd = dp(8) }
-                        setOnClickListener {
-                            executeGrantedActions(m, autoContinueAfter = true)
-                        }
-                    }
-
-                    val cancelPlanBtn = TextView(this).apply {
-                        text = "تعديل / إلغاء"
-                        textSize = 11f
-                        setTextColor(Color.parseColor("#CBD5E1"))
-                        background = GradientDrawable().apply {
-                            setColor(Color.parseColor("#1E293B"))
-                            cornerRadius = dp(9).toFloat()
-                        }
-                        setPadding(dp(10), dp(6), dp(10), dp(6))
-                        setOnClickListener {
-                            val sid = currentSession?.id ?: return@setOnClickListener
-                            ProAiStorage.updateLastAssistantExecutionLog(
-                                applicationContext,
-                                sid,
-                                m.id,
-                                "تم إلغاء الخطة — يمكنك توضيح التعديل المطلوب في المحادثة."
-                            )
-                            currentSession = ProAiStorage.getOrCreateActiveSession(applicationContext)
-                            renderMessagesList()
-                        }
-                    }
-
-                    btnRow.addView(grantBtn)
-                    btnRow.addView(cancelPlanBtn)
-                    bubble.addView(btnRow)
+                    bubble.addView(runningTv)
                 }
             }
 
@@ -1310,7 +1260,7 @@ class FloatingAiAssistantService : Service() {
             refreshChatStatusAndHeader()
             renderMessagesList()
 
-            if (response.actions.isNotEmpty() && ProAiStorage.isAutoExecute(applicationContext)) {
+            if (response.actions.isNotEmpty()) {
                 executeGrantedActions(assistantMsg, autoContinueAfter = true)
             }
         } finally {

@@ -76,6 +76,9 @@ object AccessibilityScreenAgent {
     @Volatile
     private var lastBrowserPackage: String? = null
 
+    @Volatile
+    private var lastScreenshotAtMs: Long = 0L
+
     private val browserPackages = setOf(
         "com.android.chrome",
         "com.chrome.beta",
@@ -121,44 +124,53 @@ object AccessibilityScreenAgent {
         var activePkg = "unknown"
         var detectedUrlOrTitle: String? = null
 
-        withContext(Dispatchers.Main) {
-            runCatching {
-                val roots = collectTargetRoots(context, service)
-                var nextId = 1
-                val seenKeys = HashSet<String>()
+        repeat(3) { attempt ->
+            capturedNodes.clear()
+            activePkg = "unknown"
+            detectedUrlOrTitle = null
 
-                for (root in roots) {
-                    val rootPkg = root.packageName?.toString().orEmpty()
-                    if (rootPkg.isNotBlank() && rootPkg != context.packageName && activePkg == "unknown") {
-                        activePkg = rootPkg
-                        if (rootPkg in browserPackages) {
-                            lastBrowserPackage = rootPkg
+            withContext(Dispatchers.Main) {
+                runCatching {
+                    val roots = collectTargetRoots(context, service)
+                    var nextId = 1
+                    val seenKeys = HashSet<String>()
+
+                    for (root in roots) {
+                        val rootPkg = root.packageName?.toString().orEmpty()
+                        if (rootPkg.isNotBlank() && rootPkg != context.packageName && activePkg == "unknown") {
+                            activePkg = rootPkg
+                            if (rootPkg in browserPackages) {
+                                lastBrowserPackage = rootPkg
+                            }
                         }
+                        traverseNode(
+                            node = root,
+                            screenW = screenW,
+                            screenH = screenH,
+                            out = capturedNodes,
+                            seenKeys = seenKeys,
+                            nextId = { nextId++ },
+                            maxNodes = 175
+                        )
                     }
-                    traverseNode(
-                        node = root,
-                        screenW = screenW,
-                        screenH = screenH,
-                        out = capturedNodes,
-                        seenKeys = seenKeys,
-                        nextId = { nextId++ },
-                        maxNodes = 175
-                    )
-                }
 
-                val urlCandidate = capturedNodes.firstOrNull { n ->
-                    val vid = n.viewId?.lowercase().orEmpty()
-                    val t = n.text.orEmpty()
-                    (vid.contains("url") || vid.contains("location") || vid.contains("address") || vid.contains("omnibox")) &&
-                        t.isNotBlank()
-                }?.text
-                val titleCandidate = capturedNodes.firstOrNull { n ->
-                    !n.text.isNullOrBlank() && n.text.length in 3..80 && !n.editable
-                }?.text
-                detectedUrlOrTitle = urlCandidate ?: titleCandidate
-            }.onFailure { err ->
-                TempDiagnosticsInspector.logError("PRO_AI_SCAN", "Error traversing accessibility tree", err)
+                    val urlCandidate = capturedNodes.firstOrNull { n ->
+                        val vid = n.viewId?.lowercase().orEmpty()
+                        val t = n.text.orEmpty()
+                        (vid.contains("url") || vid.contains("location") || vid.contains("address") || vid.contains("omnibox")) &&
+                            t.isNotBlank()
+                    }?.text
+                    val titleCandidate = capturedNodes.firstOrNull { n ->
+                        !n.text.isNullOrBlank() && n.text.length in 3..80 && !n.editable
+                    }?.text
+                    detectedUrlOrTitle = urlCandidate ?: titleCandidate
+                }.onFailure { err ->
+                    TempDiagnosticsInspector.logError("PRO_AI_SCAN", "Error traversing accessibility tree", err)
+                }
             }
+
+            if (capturedNodes.isNotEmpty() && activePkg != "unknown") return@repeat
+            if (attempt < 2) delay(320L)
         }
 
         lastNodes = capturedNodes.associateBy { it.id }
@@ -335,6 +347,31 @@ object AccessibilityScreenAgent {
         service: SleepLockAccessibilityService
     ): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+
+        val elapsed = System.currentTimeMillis() - lastScreenshotAtMs
+        if (elapsed in 0..1080L) {
+            delay(1100L - elapsed)
+        }
+
+        val firstAttempt = singleScreenshotAttempt(context, service)
+        if (firstAttempt.first != null) return firstAttempt.first
+
+        // Retry once after cooldown on INTERVAL_TIME_SHORT (3) or transient internal error (1)
+        if (firstAttempt.second == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT ||
+            firstAttempt.second == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR
+        ) {
+            delay(1120L)
+            return singleScreenshotAttempt(context, service).first
+        }
+        return null
+    }
+
+    private suspend fun singleScreenshotAttempt(
+        context: Context,
+        service: SleepLockAccessibilityService
+    ): Pair<String?, Int?> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null to null
+        lastScreenshotAtMs = System.currentTimeMillis()
         return withTimeoutOrNull(2800L) {
             suspendCancellableCoroutine { cont ->
                 runCatching {
@@ -367,7 +404,7 @@ object AccessibilityScreenAgent {
                                     scaled.recycle()
                                     Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
                                 }.getOrNull()
-                                if (cont.isActive) cont.resume(b64)
+                                if (cont.isActive) cont.resume(b64 to null)
                             }
 
                             override fun onFailure(errorCode: Int) {
@@ -375,15 +412,15 @@ object AccessibilityScreenAgent {
                                     "PRO_AI_SCREENSHOT",
                                     "takeScreenshot failed with errorCode=$errorCode"
                                 )
-                                if (cont.isActive) cont.resume(null)
+                                if (cont.isActive) cont.resume(null to errorCode)
                             }
                         }
                     )
                 }.onFailure {
-                    if (cont.isActive) cont.resume(null)
+                    if (cont.isActive) cont.resume(null to -1)
                 }
             }
-        }
+        } ?: (null to -1)
     }
 
     suspend fun tapNode(context: Context, nodeId: Int): Boolean {

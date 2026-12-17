@@ -58,13 +58,13 @@ object ProAiStorage {
     private const val KEY_SESSIONS = "ai_chat_sessions_json"
     private const val KEY_ACTIVE_SESSION_ID = "active_session_id"
 
-    const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+    const val DEFAULT_MODEL = "gemini-3.8-flash"
 
     val AVAILABLE_MODELS = listOf(
-        "gemini-3.5-flash-lite" to "Gemini 3.5 Flash Lite (سريع ومجاني — موصى به)",
-        "gemini-3.8-flash" to "Gemini 3.8 Flash (ذكي ومتوازن لجميع المواقع)",
+        "gemini-3.8-flash" to "Gemini 3.8 Flash (ذكي ومتوازن وموصى به — مجاني)",
+        "gemini-3.5-flash-lite" to "Gemini 3.5 Flash Lite (سريع وخفيف — مجاني)",
         "gemini-4-hydrogen" to "Gemini 4 Hydrogen (الجيل الرابع السريع)",
-        "gemini-4-neon" to "Gemini 4 Neon (تحليل برمجي عميق)"
+        "gemini-4-neon" to "Gemini 4 Neon (متقدم — يتطلب رصيداً مدفوعاً)"
     )
 
     private fun prefs(context: Context) =
@@ -94,7 +94,7 @@ object ProAiStorage {
     fun getSelectedModel(context: Context): String {
         val raw = prefs(context).getString(KEY_MODEL, DEFAULT_MODEL)?.trim().orEmpty()
         val migrated = when (raw) {
-            "", "gemini-2.5-flash", "gemini-1.5-flash", "gemini-2.0-flash" -> "gemini-3.5-flash-lite"
+            "", "gemini-2.5-flash", "gemini-1.5-flash", "gemini-2.0-flash" -> "gemini-3.8-flash"
             "gemini-2.5-pro", "gemini-1.5-pro", "gemini-2.0-pro" -> "gemini-3.8-flash"
             else -> raw
         }
@@ -108,12 +108,11 @@ object ProAiStorage {
         prefs(context).edit().putString(KEY_MODEL, model.trim().ifBlank { DEFAULT_MODEL }).apply()
     }
 
-    // Default false: always converse first and wait for user's "منح الإذن والتنفيذ" tap
-    fun isAutoExecute(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_AUTO_EXECUTE_V2, false)
+    // Immediate direct execution enabled permanently per user request (no Grant button needed)
+    fun isAutoExecute(context: Context): Boolean = true
 
     fun setAutoExecute(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_AUTO_EXECUTE_V2, enabled).apply()
+        prefs(context).edit().putBoolean(KEY_AUTO_EXECUTE_V2, true).apply()
     }
 
     fun isIncludeScreenshot(context: Context): Boolean =

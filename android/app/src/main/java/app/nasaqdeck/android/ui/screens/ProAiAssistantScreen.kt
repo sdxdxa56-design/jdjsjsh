@@ -56,7 +56,6 @@ fun ProAiAssistantScreen() {
     var showNewKey by remember { mutableStateOf(false) }
 
     var selectedModel by remember { mutableStateOf(ProAiStorage.getSelectedModel(context)) }
-    var requireGrantBeforeRun by remember { mutableStateOf(!ProAiStorage.isAutoExecute(context)) }
     var includeScreenshot by remember { mutableStateOf(ProAiStorage.isIncludeScreenshot(context)) }
 
     var testingKey by remember { mutableStateOf(false) }
@@ -104,7 +103,6 @@ fun ProAiAssistantScreen() {
         sessions = ProAiStorage.loadSessions(context)
         activeSessionId = ProAiStorage.getOrCreateActiveSession(context).id
         selectedModel = ProAiStorage.getSelectedModel(context)
-        requireGrantBeforeRun = !ProAiStorage.isAutoExecute(context)
         autoCaptureSecrets = ProSecretsVault.isAutoCaptureEnabled(context)
         secrets = ProSecretsVault.loadSecrets(context)
     }
@@ -226,7 +224,7 @@ fun ProAiAssistantScreen() {
                                 )
                             }
                             Text(
-                                "يعمل فوق جميع المواقع والمتصفحات والتطبيقات بدون تقييد بموقع معين: يتحاور معك أولاً، ثم ينفذ بعد ضغطك على «منح الإذن» عبر كل الصفحات والمواقع، ويسحب بياناته من خزنة الأسرار، ويخاطب AI Studio وأي نموذج ذكاء آخر.",
+                                "يعمل فوق جميع المواقع والمتصفحات والتطبيقات بدون تقييد بموقع معين: يقرأ الشاشة وينفّذ خطواتك مباشرة بدون زر إذن أو تأكيد عبر كل الصفحات والمواقع، ويسحب بياناته من خزنة الأسرار، ويخاطب AI Studio وأي نموذج ذكاء آخر.",
                                 fontSize = 12.sp,
                                 color = Color(0xFFCBD5E1),
                                 lineHeight = 18.sp
@@ -511,21 +509,6 @@ fun ProAiAssistantScreen() {
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("إظهار زر «منح الإذن» قبل كل تنفيذ", fontSize = 12.sp, color = NasaqTeal)
-                                Switch(
-                                    checked = requireGrantBeforeRun,
-                                    onCheckedChange = {
-                                        requireGrantBeforeRun = it
-                                        ProAiStorage.setAutoExecute(context, !it)
-                                    }
-                                )
                             }
 
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

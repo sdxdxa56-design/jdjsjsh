@@ -27,8 +27,8 @@ data class ServiceAccountCredentials(
 
 data class RemoteForceUpdateState(
     val forceUpdateEnabled: Boolean = false,
-    val minRequiredVersionCode: Long = 10006L,
-    val latestVersionName: String = "1.4.0",
+    val minRequiredVersionCode: Long = 10007L,
+    val latestVersionName: String = "1.4.1",
     val updateApkUrl: String = "",
     val apkpureStoreUrl: String = "https://apkpure.com/ar/p/app.nasaqdeck.android",
     val releaseNotes: String = ""
@@ -296,8 +296,8 @@ object FirebaseAdminRestClient {
 
             RemoteForceUpdateState(
                 forceUpdateEnabled = strParam("force_update_enabled", "false").equals("true", ignoreCase = true),
-                minRequiredVersionCode = strParam("min_required_version_code", "10006").toLongOrNull() ?: 10006L,
-                latestVersionName = strParam("latest_version_name", "1.4.0"),
+                minRequiredVersionCode = strParam("min_required_version_code", "10007").toLongOrNull() ?: 10007L,
+                latestVersionName = strParam("latest_version_name", "1.4.1"),
                 updateApkUrl = strParam("update_apk_url", ""),
                 apkpureStoreUrl = strParam("apkpure_store_url", "https://apkpure.com/ar/p/app.nasaqdeck.android"),
                 releaseNotes = strParam("update_release_notes", "")

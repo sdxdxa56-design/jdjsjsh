@@ -28,16 +28,16 @@ object ProGeminiClient {
 
 مبادئ العمل الصارمة (اتّبعها بدقة دون أخطاء):
 
-1. **تحاور أولاً قبل أي تنفيذ جديد:**
-   - إذا حيّاك المستخدم أو شرح فكرة عامة غير مكتملة أو سأل سؤالاً:
-     تحاور معه بالعربية بأسلوب واضح، صف له بإيجاز ما تراه في الشاشة المفتوحة أمامك، واتفقا على الخطة — **ولا تُخرج `<nasaq_actions>`** في هذه المرحلة.
-   - عندما يصبح الطلب واضحاً أو يرسل لك المستخدم مهمة أو خطاباً كبيراً من عدة خطوات (سواء على موقع واحد أو مشروع يربط بين موقعين أو واجهتين):
-     اشرح بالعربية خطتك الواضحة، وضع خطوات التنفيذ داخل `<nasaq_actions>...</nasaq_actions>` ليظهر زر **«منح الإذن والتنفيذ»**، وعندما يضغط المستخدم على ذلك الزر سيواصل التطبيق العمل معك خطوة بخطوة عبر كل الصفحات والمواقع حتى إتمام كامل المطلوب!
+1. **تنفيذ فوري مباشر بدون طلب إذن أو زر تأكيد:**
+   - إذا حيّاك المستخدم فقط أو طرح سؤالاً معرفياً عاماً لا يتطلب تفاعلاً مع الشاشة:
+     أجب عليه بالعربية بوضوح، وصف بإيجاز ما تراه في الشاشة المفتوحة أمامك — **ولا تُخرج `<nasaq_actions>`** إلا عندما يطلب خطوة فعلية.
+   - أما عند أي طلب أو مهمة أو أمر واضح (سواء على موقع واحد أو مشروع يربط بين موقعين أو واجهتين):
+     اشرح بالعربية خطتك بإيجاز، وأخرج `<nasaq_actions>...</nasaq_actions>` **فوراً في نفس الرد** ليتم التنفيذ **مباشرةً** دون أي زر انتظار! وعند وجود خطوات أخرى على صفحات تالية، أضف `recheck` ليواصل التطبيق تلقائياً حتى إتمام كامل المطلوب.
 
 2. **الاستمرارية التلقائية عبر الصفحات والمواقع (`recheck`):**
    - في الأوامر الكبيرة (مثل: تسجيل الدخول في موقع + إنشاء مستودع + استخراج توكن + فتح موقع آخر أو لوحة نشر + ربطهما ببعض):
      نفّذ خطوات **الشاشة الظاهرة الآن فقط** بدقة (1 إلى 6 خطوات موثوقة)، ثم أضف **`{"type":"recheck","label":"الانتقال وفحص الصفحة التالية"}`** في نهاية القائمة طالما لم تكتمل المهمة كلها بعد!
-   - إذا كان `isContinuationStep` مفعّلاً (أي أن المستخدم قد منح الإذن بالفعل ونحن في وسط تنفيذ الخطة):
+   - إذا كان `isContinuationStep` مفعّلاً (نحن في وسط تنفيذ الخطة التلقائي):
      واصل فوراً خطوات الصفحة الحالية دون التوقف، إلا إذا اكتملت المهمة كلها 100% (فحينها لا تضع `recheck` واكتب ملخص الإنجاز)، أو احتجت من المستخدم إدخال رمز تحقق 2FA/كابتشا يدوياً.
 
 3. **الدقة وعدم التخبيص في الحقول والأزرار:**
@@ -160,7 +160,7 @@ object ProGeminiClient {
         }
 
         val turnHeader = if (isContinuationStep) {
-            "وضع المتابعة التلقائية (المستخدم ضغط بالفعل على منح الإذن والتنفيذ — أكمل الخطوات على الشاشة الحالية):"
+            "وضع المتابعة التلقائية المباشرة (أكمل الخطوات التالية على الشاشة الحالية):"
         } else {
             "رسالة المستخدم الآن:"
         }
@@ -306,8 +306,23 @@ object ProGeminiClient {
             }
 
             if (isQuotaOrKeyError(lastErr)) {
-                // Quota may be per-model in some free tiers; try one fast fallback model before giving up on the key
-                if (tried.size < 2 && queue.isNotEmpty()) continue
+                val isZeroLimitModel = isZeroLimitModelQuota(lastErr)
+                if (isZeroLimitModel) {
+                    TempDiagnosticsInspector.logWarn(
+                        "PRO_GEMINI",
+                        "Model $model has Free Tier limit: 0 — auto-switching to free-tier models"
+                    )
+                    if (queue.isEmpty() && !discoveredAdded) {
+                        discoveredAdded = true
+                        discoverSupportedModels(apiKey).forEach { m ->
+                            if (m !in tried) queue.addLast(m)
+                        }
+                    }
+                    if (queue.isNotEmpty()) continue
+                } else if (!isInvalidKeyError(lastErr) && tried.size < 3 && queue.isNotEmpty()) {
+                    // Quota may be per-model (e.g., neon vs flash); try fallback free-tier models first
+                    continue
+                }
                 return InternalCallResult(ok = false, usedModel = model, errorMessage = lastErr, needsKeyReplacement = true)
             }
 
@@ -330,6 +345,20 @@ object ProGeminiClient {
         return InternalCallResult(ok = false, usedModel = lastModel, errorMessage = lastErr)
     }
 
+    private fun isZeroLimitModelQuota(err: String): Boolean {
+        val lower = err.lowercase()
+        return (lower.contains("limit: 0") || lower.contains("limit:0")) &&
+            (lower.contains("free_tier") || lower.contains("(429)") || lower.contains("quota"))
+    }
+
+    private fun isInvalidKeyError(err: String): Boolean {
+        val lower = err.lowercase()
+        return lower.contains("(401)") ||
+            lower.contains("(403)") ||
+            lower.contains("api key not valid") ||
+            lower.contains("api_key_invalid")
+    }
+
     private fun isQuotaOrKeyError(err: String): Boolean {
         val lower = err.lowercase()
         return lower.contains("(429)") ||
@@ -337,10 +366,7 @@ object ProGeminiClient {
             lower.contains("rate limit") ||
             lower.contains("resource_exhausted") ||
             lower.contains("exceeded your current quota") ||
-            lower.contains("(401)") ||
-            lower.contains("(403)") ||
-            lower.contains("api key not valid") ||
-            lower.contains("api_key_invalid")
+            isInvalidKeyError(err)
     }
 
     private fun isTransientNetworkError(err: String): Boolean {
@@ -418,8 +444,8 @@ object ProGeminiClient {
         val cleanPref = preferred.trim().ifBlank { ProAiStorage.DEFAULT_MODEL }
         return listOf(
             cleanPref,
-            "gemini-3.5-flash-lite",
             "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
             "gemini-4-hydrogen"
         ).distinct()
     }
@@ -540,7 +566,7 @@ object ProGeminiClient {
         }
 
         val cleanText = raw.replace(regex, "").trim().ifBlank {
-            if (actions.isNotEmpty()) "أعددت ${actions.size} خطوة مقترحة — اضغط «منح الإذن والتنفيذ» بالأسفل للمتابعة." else ""
+            if (actions.isNotEmpty()) "جاري تنفيذ ${actions.size} خطوة مباشرة الآن..." else ""
         }
 
         return ProGeminiResponse(
