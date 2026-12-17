@@ -1,6 +1,8 @@
 package app.nasaqdeck.android.pro
 
 import android.app.Service
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -18,6 +20,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -29,6 +32,7 @@ import androidx.core.app.ServiceCompat
 import app.nasaqdeck.android.NasaqApplication
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
 import app.nasaqdeck.android.service.LockHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,10 +50,11 @@ class FloatingAiAssistantService : Service() {
     private var windowParams: WindowManager.LayoutParams? = null
 
     private var isExpanded = false
+    private var isCompactHeight = false
     private var orbX = 28
     private var orbY = 260
     private var chatX = 20
-    private var chatY = 110
+    private var chatY = 95
 
     private var lastScreenCapture: ScreenCaptureResult? = null
     private var currentSession: ProAiSession? = null
@@ -57,17 +62,25 @@ class FloatingAiAssistantService : Service() {
     private var isChatting = false
     private var isExecutingActions = false
     private var showSessionPicker = false
+    private var showKeySwitcher = false
+
+    // Pending retry state when an API key runs out of quota mid-conversation
+    private var pendingRetryInstruction: String? = null
+    private var pendingRetryIsContinuation: Boolean = false
+    private var activeGoalText: String = ""
 
     // Expanded panel views
     private var statusBadgeView: TextView? = null
     private var messagesContainer: LinearLayout? = null
     private var messagesScroll: ScrollView? = null
     private var sessionBarContainer: LinearLayout? = null
+    private var keySwitcherContainer: LinearLayout? = null
     private var autoExecToggleView: TextView? = null
     private var stopJobButton: TextView? = null
     private var inputField: EditText? = null
     private var sendButton: TextView? = null
     private var sessionTitleButton: TextView? = null
+    private var sizeToggleBtn: TextView? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -143,11 +156,25 @@ class FloatingAiAssistantService : Service() {
         }
     }
 
+    private fun enableOverlayInputFocus(enableFocus: Boolean) {
+        val frame = rootFrame ?: return
+        val params = windowParams ?: return
+        if (!isExpanded) return
+        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        val nextFlags = if (enableFocus) baseFlags else (baseFlags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        if (params.flags != nextFlags) {
+            params.flags = nextFlags
+            runCatching { windowManager?.updateViewLayout(frame, params) }
+        }
+    }
+
     private fun renderCollapsedOrb() {
         val frame = rootFrame ?: return
         val params = windowParams ?: return
         isExpanded = false
         showSessionPicker = false
+        showKeySwitcher = false
 
         frame.removeAllViews()
         params.width = WindowManager.LayoutParams.WRAP_CONTENT
@@ -218,7 +245,11 @@ class FloatingAiAssistantService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
-                        scanAndOpenChat()
+                        if (isExecutingActions) {
+                            renderExpandedChatWindow()
+                        } else {
+                            scanAndOpenChat()
+                        }
                     }
                     true
                 }
@@ -227,6 +258,70 @@ class FloatingAiAssistantService : Service() {
         }
 
         frame.addView(orbView)
+    }
+
+    private fun renderLiveExecutionPill(statusText: String) {
+        val frame = rootFrame ?: return
+        val params = windowParams ?: return
+        isExpanded = false
+
+        frame.removeAllViews()
+        val screenW = resources.displayMetrics.widthPixels
+        params.width = WindowManager.LayoutParams.WRAP_CONTENT
+        params.height = WindowManager.LayoutParams.WRAP_CONTENT
+        params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        params.x = (screenW * 0.08f).toInt()
+        params.y = dp(36)
+        runCatching { windowManager?.updateViewLayout(frame, params) }
+
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EC0B1322"))
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(1), Color.parseColor("#E8C988"))
+            }
+        }
+
+        val label = TextView(this).apply {
+            text = statusText
+            setTextColor(Color.parseColor("#E8C988"))
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(10) }
+            setOnClickListener {
+                renderExpandedChatWindow()
+            }
+        }
+
+        val stopPillBtn = TextView(this).apply {
+            text = "⏹ إيقاف"
+            setTextColor(Color.WHITE)
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#DC2626"))
+                cornerRadius = dp(10).toFloat()
+            }
+            setOnClickListener {
+                stopExecutionNow("تم إيقاف التنفيذ يدوياً.")
+            }
+        }
+
+        pill.addView(label)
+        pill.addView(stopPillBtn)
+        frame.addView(pill)
     }
 
     private fun scanAndOpenChat() {
@@ -270,6 +365,38 @@ class FloatingAiAssistantService : Service() {
         }
     }
 
+    private fun attachDragBehavior(handleView: View, frame: FrameLayout, params: WindowManager.LayoutParams) {
+        var dragStartX = 0
+        var dragStartY = 0
+        var dragTouchX = 0f
+        var dragTouchY = 0f
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+
+        handleView.setOnTouchListener { _, ev ->
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    dragStartX = params.x
+                    dragStartY = params.y
+                    dragTouchX = ev.rawX
+                    dragTouchY = ev.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val maxW = (screenW - params.width).coerceAtLeast(0)
+                    val maxH = (screenH - params.height).coerceAtLeast(40)
+                    params.x = (dragStartX + (ev.rawX - dragTouchX).toInt()).coerceIn(0, maxW)
+                    params.y = (dragStartY + (ev.rawY - dragTouchY).toInt()).coerceIn(24, maxH)
+                    chatX = params.x
+                    chatY = params.y
+                    runCatching { windowManager?.updateViewLayout(frame, params) }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
     private fun renderExpandedChatWindow() {
         val frame = rootFrame ?: return
         val params = windowParams ?: return
@@ -277,17 +404,23 @@ class FloatingAiAssistantService : Service() {
 
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
-        val targetW = minOf((screenW * 0.92f).toInt(), dp(365))
-        val targetH = minOf((screenH * 0.56f).toInt(), dp(470))
+        val targetW = minOf((screenW * 0.94f).toInt(), dp(370))
+        val targetH = if (isCompactHeight) {
+            minOf((screenH * 0.36f).toInt(), dp(305))
+        } else {
+            minOf((screenH * 0.56f).toInt(), dp(485))
+        }
 
         frame.removeAllViews()
         params.width = targetW
         params.height = targetH
-        params.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+        // Start non-focusable so user can scroll/click websites underneath freely; typing focuses on demand
+        params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
         params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         params.x = chatX.coerceIn(0, (screenW - targetW).coerceAtLeast(0))
-        params.y = chatY.coerceIn(40, (screenH - targetH).coerceAtLeast(40))
+        params.y = chatY.coerceIn(24, (screenH - targetH).coerceAtLeast(24))
         runCatching { windowManager?.updateViewLayout(frame, params) }
 
         val cardBg = GradientDrawable().apply {
@@ -304,6 +437,13 @@ class FloatingAiAssistantService : Service() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            setOnTouchListener { _, ev ->
+                if (ev.action == MotionEvent.ACTION_OUTSIDE) {
+                    inputField?.clearFocus()
+                    enableOverlayInputFocus(false)
+                }
+                false
+            }
         }
 
         // 1. Draggable Top Header
@@ -313,31 +453,7 @@ class FloatingAiAssistantService : Service() {
             setPadding(dp(10), dp(8), dp(10), dp(8))
             setBackgroundColor(Color.parseColor("#FF111C31"))
         }
-
-        var dragStartX = 0
-        var dragStartY = 0
-        var dragTouchX = 0f
-        var dragTouchY = 0f
-        header.setOnTouchListener { _, ev ->
-            when (ev.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    dragStartX = params.x
-                    dragStartY = params.y
-                    dragTouchX = ev.rawX
-                    dragTouchY = ev.rawY
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    params.x = (dragStartX + (ev.rawX - dragTouchX).toInt()).coerceAtLeast(0)
-                    params.y = (dragStartY + (ev.rawY - dragTouchY).toInt()).coerceAtLeast(30)
-                    chatX = params.x
-                    chatY = params.y
-                    runCatching { windowManager?.updateViewLayout(frame, params) }
-                    true
-                }
-                else -> true
-            }
-        }
+        attachDragBehavior(header, frame, params)
 
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -345,20 +461,22 @@ class FloatingAiAssistantService : Service() {
         }
 
         val sesBtn = TextView(this).apply {
-            textSize = 13f
+            textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#F1F5F9"))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             setOnClickListener {
                 showSessionPicker = !showSessionPicker
+                if (showSessionPicker) showKeySwitcher = false
                 refreshSessionPickerBar()
+                refreshKeySwitcherBar()
             }
         }
         sessionTitleButton = sesBtn
 
         val statusTv = TextView(this).apply {
-            textSize = 10.5f
+            textSize = 10f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             setOnClickListener {
@@ -373,12 +491,27 @@ class FloatingAiAssistantService : Service() {
         titleCol.addView(sesBtn)
         titleCol.addView(statusTv)
 
-        val scanBtn = makeHeaderActionButton("👁 مسح", "#14B8A6") { rescanScreenWhileOpen() }
-        val minBtn = makeHeaderActionButton("—", "#E8C988") { renderCollapsedOrb() }
+        val copyAllBtn = makeHeaderActionButton("📋", "#38BDF8") { copyEntireSessionToClipboard() }
+        val keyBtn = makeHeaderActionButton("🔑", "#E8C988") {
+            showKeySwitcher = !showKeySwitcher
+            if (showKeySwitcher) showSessionPicker = false
+            refreshKeySwitcherBar()
+            refreshSessionPickerBar()
+        }
+        val scanBtn = makeHeaderActionButton("👁", "#14B8A6") { rescanScreenWhileOpen() }
+        val szBtn = makeHeaderActionButton(if (isCompactHeight) "⇕+" else "⇕-", "#CBD5E1") {
+            isCompactHeight = !isCompactHeight
+            renderExpandedChatWindow()
+        }
+        sizeToggleBtn = szBtn
+        val minBtn = makeHeaderActionButton("—", "#94A3B8") { renderCollapsedOrb() }
         val closeBtn = makeHeaderActionButton("✕", "#F87171") { stopSelf() }
 
         header.addView(titleCol)
+        header.addView(copyAllBtn)
+        header.addView(keyBtn)
         header.addView(scanBtn)
+        header.addView(szBtn)
         header.addView(minBtn)
         header.addView(closeBtn)
         rootCol.addView(header)
@@ -393,7 +526,17 @@ class FloatingAiAssistantService : Service() {
         sessionBarContainer = sesBar
         rootCol.addView(sesBar)
 
-        // 3. Scrollable Messages Container
+        // 3. Collapsible Inline API Key Switcher Bar (switch keys without losing chat!)
+        val keyBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (showKeySwitcher) View.VISIBLE else View.GONE
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setBackgroundColor(Color.parseColor("#FF151E33"))
+        }
+        keySwitcherContainer = keyBar
+        rootCol.addView(keyBar)
+
+        // 4. Scrollable Messages Container
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             setPadding(dp(8), dp(6), dp(8), dp(6))
@@ -410,7 +553,7 @@ class FloatingAiAssistantService : Service() {
         messagesContainer = msgList
         rootCol.addView(scroll)
 
-        // 4. Control strip (Grant-before-Execute mode + Stop button only during actual execution)
+        // 5. Control strip (Grant-before-Execute mode + Stop button + Copy All shortcut)
         val ctrlRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -419,9 +562,9 @@ class FloatingAiAssistantService : Service() {
         }
 
         val autoToggle = TextView(this).apply {
-            textSize = 11f
+            textSize = 10.5f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setPadding(dp(6), dp(4), dp(6), dp(4))
             setOnClickListener {
                 val next = !ProAiStorage.isAutoExecute(applicationContext)
                 ProAiStorage.setAutoExecute(applicationContext, next)
@@ -430,12 +573,18 @@ class FloatingAiAssistantService : Service() {
         }
         autoExecToggleView = autoToggle
 
-        val spacer = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        val memBadge = TextView(this).apply {
+            val memCount = currentSession?.workingMemory?.size ?: 0
+            text = if (memCount > 0) "🧠 ذاكرة ($memCount)" else "✥ اسحب الشريط لتحريك النافذة"
+            textSize = 10f
+            setTextColor(Color.parseColor(if (memCount > 0) "#E8C988" else "#64748B"))
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
+        attachDragBehavior(memBadge, frame, params)
 
         val stopBtn = TextView(this).apply {
-            text = "⏹ إيقاف التنفيذ"
+            text = "⏹ إيقاف"
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
@@ -446,21 +595,17 @@ class FloatingAiAssistantService : Service() {
             setPadding(dp(10), dp(4), dp(10), dp(4))
             visibility = View.GONE
             setOnClickListener {
-                activeTaskJob?.cancel()
-                isExecutingActions = false
-                isChatting = false
-                refreshControlRow()
-                statusBadgeView?.text = "تم إيقاف التنفيذ يدوياً."
+                stopExecutionNow("تم إيقاف التنفيذ يدوياً.")
             }
         }
         stopJobButton = stopBtn
 
         ctrlRow.addView(autoToggle)
-        ctrlRow.addView(spacer)
+        ctrlRow.addView(memBadge)
         ctrlRow.addView(stopBtn)
         rootCol.addView(ctrlRow)
 
-        // 5. Input Row
+        // 6. Input Row
         val inputRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -474,7 +619,7 @@ class FloatingAiAssistantService : Service() {
             setStroke(dp(1), Color.parseColor("#334155"))
         }
         val et = EditText(this).apply {
-            hint = "تحاور مع Gemini حول أي موقع أو صفحة..."
+            hint = "تحاور أو اكتب مهمتك (يعمل على كل المواقع)..."
             setHintTextColor(Color.parseColor("#64748B"))
             setTextColor(Color.parseColor("#F8FAFC"))
             textSize = 12.5f
@@ -484,6 +629,17 @@ class FloatingAiAssistantService : Service() {
             isFocusable = true
             isFocusableInTouchMode = true
             imeOptions = EditorInfo.IME_ACTION_SEND
+            setOnTouchListener { v, ev ->
+                if (ev.action == MotionEvent.ACTION_DOWN) {
+                    enableOverlayInputFocus(true)
+                    v.requestFocus()
+                    v.postDelayed({
+                        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                        imm.showSoftInput(v, InputMethodManager.SHOW_IMPLICIT)
+                    }, 60L)
+                }
+                false
+            }
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEND) {
                     handleUserSend()
@@ -521,18 +677,55 @@ class FloatingAiAssistantService : Service() {
 
         refreshChatStatusAndHeader()
         refreshControlRow()
+        refreshKeySwitcherBar()
         renderMessagesList()
+    }
+
+    private fun stopExecutionNow(reason: String) {
+        activeTaskJob?.cancel()
+        isExecutingActions = false
+        isChatting = false
+        if (!isExpanded) {
+            renderExpandedChatWindow()
+        } else {
+            refreshControlRow()
+            renderMessagesList()
+        }
+        statusBadgeView?.text = reason
     }
 
     private fun makeHeaderActionButton(label: String, colorHex: String, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             text = label
             setTextColor(Color.parseColor(colorHex))
-            textSize = 12f
+            textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setPadding(dp(6), dp(4), dp(6), dp(4))
             setOnClickListener { onClick() }
         }
+    }
+
+    private fun copyTextToClipboard(text: String, toastMessage: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("NasaqProChat", text))
+        statusBadgeView?.apply {
+            this.text = toastMessage
+            setTextColor(Color.parseColor("#34D399"))
+        }
+    }
+
+    private fun copyEntireSessionToClipboard() {
+        val msgs = currentSession?.messages.orEmpty()
+        if (msgs.isEmpty()) {
+            statusBadgeView?.text = "لا توجد رسائل لنسخها بعد."
+            return
+        }
+        val formatted = msgs.joinToString("\n\n---\n\n") { m ->
+            val who = if (m.role == "user") "أنت" else "نَسَق دِك AI"
+            val extra = if (!m.executionLog.isNullOrBlank()) "\n[التنفيذ: ${m.executionLog}]" else ""
+            "$who:\n${m.text}$extra"
+        }
+        copyTextToClipboard(formatted, "✓ تم نسخ كامل المحادثة (${msgs.size} رسائل)")
     }
 
     private fun refreshChatStatusAndHeader() {
@@ -549,7 +742,7 @@ class FloatingAiAssistantService : Service() {
         }
         if (isExecutingActions) {
             statusBadgeView?.apply {
-                text = "⚡ جاري تنفيذ الخطوات المصرح بها..."
+                text = "⚡ جاري تنفيذ الخطة عبر الصفحات..."
                 setTextColor(Color.parseColor("#E8C988"))
             }
             return
@@ -558,7 +751,7 @@ class FloatingAiAssistantService : Service() {
         val cap = lastScreenCapture
         statusBadgeView?.apply {
             if (cap == null) {
-                text = "اضغط 👁 مسح لقراءة الموقع أو التطبيق"
+                text = "اضغط 👁 لقراءة الموقع أو التطبيق"
                 setTextColor(Color.parseColor("#94A3B8"))
             } else if (!cap.accessibilityConnected) {
                 text = "⚠ فعّل إمكانية الوصول لقراءة الشاشة (اضغط هنا)"
@@ -566,8 +759,8 @@ class FloatingAiAssistantService : Service() {
             } else {
                 val appShort = cap.packageName.substringAfterLast('.').ifBlank { "المتصفح" }
                 val shotBadge = if (cap.screenshotBase64 != null) " + لقطة ✓" else ""
-                val titlePart = cap.pageTitleOrUrl?.take(26)?.let { " · $it" }.orEmpty()
-                text = "👁 $appShort (${cap.nodes.size} عنصراً$shotBadge)$titlePart"
+                val titlePart = cap.pageTitleOrUrl?.take(24)?.let { " · $it" }.orEmpty()
+                text = "👁 $appShort (${cap.nodes.size}$shotBadge)$titlePart"
                 setTextColor(Color.parseColor("#34D399"))
             }
         }
@@ -576,12 +769,160 @@ class FloatingAiAssistantService : Service() {
     private fun refreshControlRow() {
         val auto = ProAiStorage.isAutoExecute(applicationContext)
         autoExecToggleView?.apply {
-            text = if (auto) "⚡ تنفيذ تلقائي فوري" else "🛡 زر «منح» قبل التنفيذ"
+            text = if (auto) "⚡ تنفيذ تلقائي" else "🛡 زر «منح»"
             setTextColor(Color.parseColor(if (auto) "#FBBF24" else "#5EEAD4"))
         }
-        // Only show Stop button when actively executing UI actions on the screen!
         stopJobButton?.visibility = if (isExecutingActions) View.VISIBLE else View.GONE
         sendButton?.alpha = if (isChatting || isExecutingActions) 0.5f else 1f
+    }
+
+    private fun refreshKeySwitcherBar() {
+        val bar = keySwitcherContainer ?: return
+        if (!showKeySwitcher) {
+            bar.visibility = View.GONE
+            return
+        }
+        bar.visibility = View.VISIBLE
+        bar.removeAllViews()
+
+        val titleTv = TextView(this).apply {
+            text = "🔑 مفاتيح Gemini (استبدل المفتاح هنا مع بقاء نفس المحادثة):"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#E8C988"))
+            setPadding(0, 0, 0, dp(6))
+        }
+        bar.addView(titleTv)
+
+        val keys = ProSecretsVault.loadGeminiKeys(applicationContext)
+        val activeSlot = ProSecretsVault.getActiveGeminiKeySlot(applicationContext)
+
+        if (keys.isNotEmpty()) {
+            val rowScroll = HorizontalScrollView(this)
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            keys.forEach { slot ->
+                val isCurrent = slot.id == activeSlot?.id
+                val chip = TextView(this).apply {
+                    val stateTag = when {
+                        isCurrent && !slot.exhausted -> " ✓"
+                        slot.exhausted -> " ⚠ نَفِد"
+                        else -> ""
+                    }
+                    text = "${slot.label}$stateTag"
+                    textSize = 10.5f
+                    setTextColor(
+                        Color.parseColor(
+                            when {
+                                slot.exhausted -> "#FCA5A5"
+                                isCurrent -> "#5EEAD4"
+                                else -> "#CBD5E1"
+                            }
+                        )
+                    )
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor(if (isCurrent) "#0F3D3E" else "#0F172A"))
+                        cornerRadius = dp(8).toFloat()
+                        setStroke(dp(1), Color.parseColor(if (isCurrent) "#14B8A6" else "#334155"))
+                    }
+                    setPadding(dp(8), dp(4), dp(8), dp(4))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(6) }
+                    setOnClickListener {
+                        ProSecretsVault.selectGeminiKey(applicationContext, slot.id)
+                        showKeySwitcher = false
+                        enableOverlayInputFocus(false)
+                        refreshKeySwitcherBar()
+                        statusBadgeView?.text = "✓ تم التبديل إلى ${slot.label}"
+                        retryPendingAfterKeySwitch()
+                    }
+                }
+                row.addView(chip)
+            }
+            rowScroll.addView(row)
+            bar.addView(rowScroll)
+        }
+
+        val addRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        }
+
+        val keyEt = EditText(this).apply {
+            hint = "ألصق مفتاح Gemini جديد هنا..."
+            setHintTextColor(Color.parseColor("#64748B"))
+            setTextColor(Color.WHITE)
+            textSize = 11.5f
+            singleLine = true
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#FF090F1A"))
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), Color.parseColor("#334155"))
+            }
+            setOnTouchListener { v, ev ->
+                if (ev.action == MotionEvent.ACTION_DOWN) {
+                    enableOverlayInputFocus(true)
+                    v.requestFocus()
+                    v.postDelayed({
+                        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                        imm.showSoftInput(v, InputMethodManager.SHOW_IMPLICIT)
+                    }, 60L)
+                }
+                false
+            }
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+        }
+
+        val saveBtn = TextView(this).apply {
+            text = if (pendingRetryInstruction != null) "حفظ ومتابعة" else "حفظ"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#042F2E"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#14B8A6"))
+                cornerRadius = dp(8).toFloat()
+            }
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setOnClickListener {
+                val pasted = keyEt.text?.toString()?.trim().orEmpty()
+                if (pasted.isBlank()) return@setOnClickListener
+                ProSecretsVault.addOrActivateGeminiKey(applicationContext, pasted)
+                showKeySwitcher = false
+                enableOverlayInputFocus(false)
+                refreshKeySwitcherBar()
+                statusBadgeView?.text = "✓ تم حفظ المفتاح الجديد في نفس المحادثة"
+                retryPendingAfterKeySwitch()
+            }
+        }
+
+        addRow.addView(keyEt)
+        addRow.addView(saveBtn)
+        bar.addView(addRow)
+    }
+
+    private fun retryPendingAfterKeySwitch() {
+        val pending = pendingRetryInstruction ?: return
+        val session = currentSession ?: return
+        val wasCont = pendingRetryIsContinuation
+        pendingRetryInstruction = null
+        pendingRetryIsContinuation = false
+
+        activeTaskJob?.cancel()
+        activeTaskJob = serviceScope.launch {
+            if (wasCont) {
+                runMultiStepContinuation(session.id, pending, initialStepIndex = 1)
+            } else {
+                askGeminiOnly(session.id, session.messages, pending)
+            }
+        }
     }
 
     private fun refreshSessionPickerBar() {
@@ -666,10 +1007,11 @@ class FloatingAiAssistantService : Service() {
         if (msgs.isEmpty()) {
             val welcome = TextView(this).apply {
                 text = "مرحباً بك في نَسَق دِك AI Pro.\n" +
-                    "أستطيع العمل معك على **جميع المواقع في أي متصفح** وأي تطبيق على هاتفك.\n" +
-                    "تحدّث معي أولاً لأفهم فكرتك وما تريد عمله، وعندما نجهز الخطة سيظهر لك زر «منح الإذن والتنفيذ» لتشغيلها بموافقتك فقط!"
+                    "• أعمل على جميع المواقع في أي متصفح مع ربط الأسرار المحفوظة ومخاطبة أي نموذج ذكاء مثل AI Studio.\n" +
+                    "• تحاور معي أولاً لأفهم الفكرة، وعند ظهور زر «منح الإذن والتنفيذ» سأكمل كامل الخطوات عبر الصفحات والمواقع.\n" +
+                    "• يمكنك تحريك النافذة أو تصفح الموقع خلفها بحرية."
                 setTextColor(Color.parseColor("#CBD5E1"))
-                textSize = 12f
+                textSize = 11.5f
                 setPadding(dp(10), dp(10), dp(10), dp(10))
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor("#FF162238"))
@@ -687,15 +1029,13 @@ class FloatingAiAssistantService : Service() {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(8)
-                }
+                ).apply { bottomMargin = dp(8) }
                 gravity = if (isUser) Gravity.START else Gravity.END
             }
 
             val bubble = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setPadding(dp(10), dp(7), dp(10), dp(8))
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor(if (isUser) "#FF0F3D3E" else "#FF18243A"))
                     cornerRadius = dp(12).toFloat()
@@ -707,25 +1047,53 @@ class FloatingAiAssistantService : Service() {
                 )
             }
 
-            if (!m.screenContextLabel.isNullOrBlank()) {
-                val ctxTv = TextView(this).apply {
-                    text = "📍 ${m.screenContextLabel}"
-                    textSize = 10f
-                    setTextColor(Color.parseColor("#94A3B8"))
-                }
-                bubble.addView(ctxTv)
+            // Bubble top bar: screen context + 1-tap Copy button
+            val topMeta = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(3) }
             }
+
+            val ctxTv = TextView(this).apply {
+                text = if (!m.screenContextLabel.isNullOrBlank()) {
+                    "📍 ${m.screenContextLabel}"
+                } else if (isUser) {
+                    "أنت"
+                } else {
+                    "✦ نَسَق دِك AI"
+                }
+                textSize = 9.5f
+                setTextColor(Color.parseColor("#94A3B8"))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            val copyMsgBtn = TextView(this).apply {
+                text = "📋 نسخ"
+                textSize = 9.5f
+                setTextColor(Color.parseColor("#38BDF8"))
+                setPadding(dp(6), dp(2), dp(6), dp(2))
+                setOnClickListener {
+                    copyTextToClipboard(m.text, "✓ تم نسخ الرسالة")
+                }
+            }
+
+            topMeta.addView(ctxTv)
+            topMeta.addView(copyMsgBtn)
+            bubble.addView(topMeta)
 
             val bodyTv = TextView(this).apply {
                 text = m.text
-                textSize = 12.5f
+                textSize = 12.2f
                 setTextColor(Color.parseColor("#F1F5F9"))
             }
             bubble.addView(bodyTv)
 
             if (!isUser && m.actions.isNotEmpty()) {
                 val actSummary = TextView(this).apply {
-                    text = "الخطة المقترحة: " + m.actions.joinToString(" ← ") { it.label.ifBlank { it.type } }
+                    text = "الخطة: " + m.actions.joinToString(" ← ") { it.label.ifBlank { it.type } }
                     textSize = 10.5f
                     setTextColor(Color.parseColor("#E8C988"))
                     setPadding(0, dp(6), 0, 0)
@@ -738,7 +1106,7 @@ class FloatingAiAssistantService : Service() {
                         textSize = 10.5f
                         setTextColor(
                             Color.parseColor(
-                                if (m.executionLog.startsWith("✕") || m.executionLog.startsWith("تم إلغاء")) "#FBBF24" else "#34D399"
+                                if (m.executionLog.contains("✕") || m.executionLog.startsWith("تم إلغاء")) "#FBBF24" else "#34D399"
                             )
                         )
                         setPadding(0, dp(4), 0, 0)
@@ -769,7 +1137,7 @@ class FloatingAiAssistantService : Service() {
                             ViewGroup.LayoutParams.WRAP_CONTENT
                         ).apply { marginEnd = dp(8) }
                         setOnClickListener {
-                            executeGrantedActions(m)
+                            executeGrantedActions(m, autoContinueAfter = true)
                         }
                     }
 
@@ -815,15 +1183,22 @@ class FloatingAiAssistantService : Service() {
         val prompt = inputField?.text?.toString()?.trim().orEmpty()
         if (prompt.isBlank()) return
 
+        enableOverlayInputFocus(false)
+        inputField?.clearFocus()
+
         val apiKey = ProAiStorage.getApiKey(applicationContext)
         if (apiKey.isBlank()) {
+            showKeySwitcher = true
+            pendingRetryInstruction = prompt
+            pendingRetryIsContinuation = false
+            refreshKeySwitcherBar()
             val session = currentSession ?: ProAiStorage.getOrCreateActiveSession(applicationContext)
             currentSession = ProAiStorage.appendMessageToSession(
                 applicationContext,
                 session.id,
                 ProAiMessage(
                     role = "assistant",
-                    text = "⚠ لم يتم حفظ مفتاح Gemini API بعد. افتح تبويب «الذكي» في تطبيق نَسَق دِك وأضف المفتاح أولاً."
+                    text = "⚠ لم يتم حفظ مفتاح Gemini API بعد. ألصق المفتاح في الخانة أعلاه للمتابعة."
                 )
             )
             renderMessagesList()
@@ -831,6 +1206,8 @@ class FloatingAiAssistantService : Service() {
         }
 
         inputField?.setText("")
+        activeGoalText = prompt
+        pendingRetryInstruction = null
         val session = currentSession ?: ProAiStorage.getOrCreateActiveSession(applicationContext)
         val screenLabel = lastScreenCapture?.let {
             val app = it.packageName.substringAfterLast('.').ifBlank { "المتصفح" }
@@ -870,7 +1247,6 @@ class FloatingAiAssistantService : Service() {
         val model = ProAiStorage.getSelectedModel(applicationContext)
 
         try {
-            // Re-scan current underlying screen cleanly (ignoring keyboard) before sending to Gemini
             rootFrame?.visibility = View.GONE
             delay(200L)
             val freshCapture = AccessibilityScreenAgent.captureScreen(
@@ -881,9 +1257,12 @@ class FloatingAiAssistantService : Service() {
             rootFrame?.visibility = View.VISIBLE
             refreshChatStatusAndHeader()
 
+            val sessionNow = currentSession ?: ProAiStorage.getOrCreateActiveSession(applicationContext)
             val response = ProGeminiClient.sendTurn(
+                context = applicationContext,
                 apiKey = apiKey,
                 preferredModel = model,
+                session = sessionNow,
                 history = historyBefore,
                 userInstruction = instruction,
                 screen = freshCapture,
@@ -891,12 +1270,22 @@ class FloatingAiAssistantService : Service() {
             )
 
             if (!response.ok) {
+                if (response.needsKeyReplacement) {
+                    pendingRetryInstruction = instruction
+                    pendingRetryIsContinuation = false
+                    showKeySwitcher = true
+                    refreshKeySwitcherBar()
+                }
                 currentSession = ProAiStorage.appendMessageToSession(
                     applicationContext,
                     sessionId,
                     ProAiMessage(
                         role = "assistant",
-                        text = "تعذر الحصول على رد من Gemini: ${response.errorMessage ?: "خطأ غير معروف"}"
+                        text = if (response.needsKeyReplacement) {
+                            "⚠ انتهى رصيد المفتاح الحالي أو المفتاح غير صالح: ${response.errorMessage}\nألصق مفتاحاً جديداً بالخانة فوق 🔑 واضغط «حفظ ومتابعة» لتكملة نفس المحادثة فوراً دون نسيان أي شيء."
+                        } else {
+                            "تعذر الحصول على رد من Gemini: ${response.errorMessage ?: "خطأ غير معروف"}"
+                        }
                     )
                 )
                 isChatting = false
@@ -921,9 +1310,8 @@ class FloatingAiAssistantService : Service() {
             refreshChatStatusAndHeader()
             renderMessagesList()
 
-            // Only auto-execute if user manually turned OFF the Grant button gate
             if (response.actions.isNotEmpty() && ProAiStorage.isAutoExecute(applicationContext)) {
-                executeGrantedActions(assistantMsg)
+                executeGrantedActions(assistantMsg, autoContinueAfter = true)
             }
         } finally {
             withContext(Dispatchers.Main) {
@@ -935,7 +1323,7 @@ class FloatingAiAssistantService : Service() {
         }
     }
 
-    private fun executeGrantedActions(msg: ProAiMessage) {
+    private fun executeGrantedActions(msg: ProAiMessage, autoContinueAfter: Boolean) {
         if (isExecutingActions || isChatting || msg.actions.isEmpty()) return
         val session = currentSession ?: return
 
@@ -951,38 +1339,166 @@ class FloatingAiAssistantService : Service() {
             return
         }
 
+        // Capture original goal if not set yet
+        if (activeGoalText.isBlank()) {
+            activeGoalText = session.messages.lastOrNull { it.role == "user" }?.text ?: msg.text
+        }
+
         activeTaskJob?.cancel()
         activeTaskJob = serviceScope.launch {
             isExecutingActions = true
-            refreshControlRow()
-            refreshChatStatusAndHeader()
-
             try {
-                val log = executeActionsWithHiddenOverlay(msg.actions)
+                renderLiveExecutionPill("⚡ خطوة 1: جاري تنفيذ الخطة...")
+                val (log, hadFailure) = executeActionsBatch(session.id, msg.actions)
                 ProAiStorage.updateLastAssistantExecutionLog(applicationContext, session.id, msg.id, log)
                 currentSession = ProAiStorage.getOrCreateActiveSession(applicationContext)
 
-                // Re-scan updated screen after actions finish
+                val shouldContinue = autoContinueAfter && (
+                    hadFailure ||
+                        msg.actions.any { it.type == "open_url" || it.type == "tap_node" || it.type == "scroll" } ||
+                        lastAiWantsContinueHint(msg.text)
+                    )
+
+                if (shouldContinue) {
+                    val lastGoal = activeGoalText.ifBlank { "أكمل المهمة السابقة بناءً على النتيجة الظاهرة" }
+                    runMultiStepContinuation(
+                        sessionId = session.id,
+                        goalText = "$lastGoal\n[نتيجة الخطوة 1: $log]",
+                        initialStepIndex = 2
+                    )
+                } else {
+                    // Re-scan final state cleanly
+                    rootFrame?.visibility = View.GONE
+                    delay(700L)
+                    lastScreenCapture = AccessibilityScreenAgent.captureScreen(
+                        applicationContext,
+                        includeScreenshot = ProAiStorage.isIncludeScreenshot(applicationContext)
+                    )
+                }
+            } catch (_: CancellationException) {
+                TempDiagnosticsInspector.log("PRO_AI_EXEC", "Granted execution cancelled by user")
+            } finally {
+                withContext(Dispatchers.Main) {
+                    isExecutingActions = false
+                    rootFrame?.visibility = View.VISIBLE
+                    renderExpandedChatWindow()
+                }
+            }
+        }
+    }
+
+    private fun lastAiWantsContinueHint(text: String): Boolean {
+        val lower = text.lowercase()
+        return lower.contains("التالية") ||
+            lower.contains("متابعة") ||
+            lower.contains("انتقال") ||
+            lower.contains("بعد ذلك") ||
+            lower.contains("ستفتح")
+    }
+
+    private suspend fun runMultiStepContinuation(
+        sessionId: String,
+        goalText: String,
+        initialStepIndex: Int
+    ) {
+        val maxSteps = 14
+        var step = initialStepIndex
+        var nextInstruction = goalText
+
+        while (step <= maxSteps && isExecutingActions) {
+            renderLiveExecutionPill("⚡ خطوة $step/$maxSteps: فحص الصفحة التالية...")
+            delay(850L)
+
+            rootFrame?.visibility = View.GONE
+            delay(200L)
+            val capture = AccessibilityScreenAgent.captureScreen(
+                applicationContext,
+                includeScreenshot = ProAiStorage.isIncludeScreenshot(applicationContext)
+            )
+            lastScreenCapture = capture
+            rootFrame?.visibility = View.VISIBLE
+            renderLiveExecutionPill("⚡ خطوة $step/$maxSteps: تحليل Gemini...")
+
+            val sessionNow = currentSession ?: ProAiStorage.getOrCreateActiveSession(applicationContext)
+            val apiKey = ProAiStorage.getApiKey(applicationContext)
+            val model = ProAiStorage.getSelectedModel(applicationContext)
+
+            val response = ProGeminiClient.sendTurn(
+                context = applicationContext,
+                apiKey = apiKey,
+                preferredModel = model,
+                session = sessionNow,
+                history = sessionNow.messages,
+                userInstruction = nextInstruction,
+                screen = capture,
+                isContinuationStep = true
+            )
+
+            if (!response.ok) {
+                if (response.needsKeyReplacement) {
+                    pendingRetryInstruction = nextInstruction
+                    pendingRetryIsContinuation = true
+                    showKeySwitcher = true
+                }
+                currentSession = ProAiStorage.appendMessageToSession(
+                    applicationContext,
+                    sessionId,
+                    ProAiMessage(
+                        role = "assistant",
+                        text = if (response.needsKeyReplacement) {
+                            "⚠ انتهى رصيد مفتاح API أثناء الخطوة $step: ${response.errorMessage}\nألصق مفتاحاً جديداً في 🔑 بالأعلى واضغط «حفظ ومتابعة» لاستكمال باقي الخطوات فوراً!"
+                        } else {
+                            "توقفت المتابعة في الخطوة $step: ${response.errorMessage}"
+                        }
+                    )
+                )
+                break
+            }
+
+            if (response.actions.isEmpty()) {
+                currentSession = ProAiStorage.appendMessageToSession(
+                    applicationContext,
+                    sessionId,
+                    ProAiMessage(role = "assistant", text = response.replyText)
+                )
+                break
+            }
+
+            renderLiveExecutionPill("⚡ خطوة $step/$maxSteps: ${response.actions.first().label.take(24)}")
+            val (stepLog, hadFailure) = executeActionsBatch(sessionId, response.actions)
+
+            val stepMsg = ProAiMessage(
+                role = "assistant",
+                text = response.replyText,
+                actions = response.actions,
+                executionLog = stepLog
+            )
+            currentSession = ProAiStorage.appendMessageToSession(
+                applicationContext,
+                sessionId,
+                stepMsg
+            )
+
+            if (!response.wantsContinueAfter && !hadFailure) {
+                // Capture final resulting state
                 rootFrame?.visibility = View.GONE
                 delay(750L)
                 lastScreenCapture = AccessibilityScreenAgent.captureScreen(
                     applicationContext,
                     includeScreenshot = ProAiStorage.isIncludeScreenshot(applicationContext)
                 )
-                rootFrame?.visibility = View.VISIBLE
-            } finally {
-                withContext(Dispatchers.Main) {
-                    rootFrame?.visibility = View.VISIBLE
-                    isExecutingActions = false
-                    refreshControlRow()
-                    refreshChatStatusAndHeader()
-                    renderMessagesList()
-                }
+                break
             }
+
+            nextInstruction = "واصل تنفيذ الهدف الأصلي:\n$activeGoalText\n[نتيجة الخطوة $step: $stepLog]"
+            step++
         }
     }
 
-    private suspend fun executeActionsWithHiddenOverlay(actions: List<ProAiAction>): String {
+    private suspend fun executeActionsBatch(
+        sessionId: String,
+        actions: List<ProAiAction>
+    ): Pair<String, Boolean> {
         val frame = rootFrame
         withContext(Dispatchers.Main) {
             frame?.visibility = View.GONE
@@ -990,6 +1506,9 @@ class FloatingAiAssistantService : Service() {
         delay(220L)
 
         val logs = mutableListOf<String>()
+        var anyFailure = false
+        val memoryUpdates = LinkedHashMap<String, String>()
+
         for (act in actions) {
             val ok = when (act.type.lowercase()) {
                 "tap_node" -> AccessibilityScreenAgent.tapNode(applicationContext, act.nodeId ?: -1)
@@ -1000,25 +1519,69 @@ class FloatingAiAssistantService : Service() {
                     act.text.orEmpty(),
                     act.submit
                 )
+                "fill_secret" -> AccessibilityScreenAgent.fillNodeWithSecret(
+                    applicationContext,
+                    act.nodeId ?: -1,
+                    act.secretId.orEmpty(),
+                    act.field.orEmpty(),
+                    act.submit
+                )
                 "scroll" -> AccessibilityScreenAgent.scrollScreen(act.direction ?: "down")
+                "scroll_to_text" -> AccessibilityScreenAgent.scrollUntilText(
+                    applicationContext,
+                    act.text.orEmpty(),
+                    act.direction ?: "down"
+                )
                 "press_back" -> AccessibilityScreenAgent.pressBack()
                 "open_url" -> act.url?.let { AccessibilityScreenAgent.openUrlInBrowser(applicationContext, it) } ?: false
+                "save_memory" -> {
+                    val k = act.memoryKey?.ifBlank { act.label } ?: "معلومة"
+                    val v = act.text.orEmpty()
+                    if (v.isNotBlank()) {
+                        memoryUpdates[k] = v
+                        true
+                    } else false
+                }
+                "save_secret" -> {
+                    val saved = ProSecretsVault.mergeCapturedSecret(
+                        context = applicationContext,
+                        siteOrPackage = act.secretSite ?: act.url ?: "web",
+                        url = act.url.orEmpty(),
+                        email = act.secretEmail.orEmpty(),
+                        username = act.secretUsername.orEmpty(),
+                        password = act.secretPassword.orEmpty(),
+                        apiTokenOrKey = act.secretToken ?: act.text.orEmpty(),
+                        titleHint = act.secretTitle ?: act.label,
+                        category = act.secretCategory ?: SecretEntry.CATEGORY_API_KEY,
+                        autoCaptured = false
+                    )
+                    if (saved != null && !saved.apiTokenOrKey.isNullOrBlank()) {
+                        memoryUpdates[saved.title] = saved.apiTokenOrKey
+                    }
+                    saved != null
+                }
                 "wait_ms" -> {
-                    delay((act.ms ?: 900L).coerceIn(150L, 4000L))
+                    delay((act.ms ?: 1000L).coerceIn(150L, 4500L))
                     true
                 }
                 else -> false
             }
+
+            if (!ok) anyFailure = true
             val tag = if (ok) "✓" else "✕"
             logs.add("$tag ${act.label.ifBlank { act.type }}")
             TempDiagnosticsInspector.log("PRO_AI_ACT", "$tag ${act.type} (${act.label})")
             delay(420L)
         }
 
+        if (memoryUpdates.isNotEmpty()) {
+            currentSession = ProAiStorage.updateSessionWorkingMemory(applicationContext, sessionId, memoryUpdates)
+        }
+
         withContext(Dispatchers.Main) {
             frame?.visibility = View.VISIBLE
         }
-        return logs.joinToString(" | ")
+        return logs.joinToString(" | ") to anyFailure
     }
 
     override fun onDestroy() {

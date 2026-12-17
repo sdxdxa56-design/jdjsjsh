@@ -6,7 +6,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 data class ProAiAction(
-    val type: String, // tap_node, tap_xy, fill_node, scroll, press_back, open_url, wait_ms, recheck
+    val type: String, // tap_node, tap_xy, fill_node, fill_secret, scroll, scroll_to_text, press_back, open_url, save_secret, save_memory, wait_ms, recheck, done
     val nodeId: Int? = null,
     val x: Float? = null,
     val y: Float? = null,
@@ -15,7 +15,17 @@ data class ProAiAction(
     val direction: String? = null,
     val url: String? = null,
     val ms: Long? = null,
-    val label: String = ""
+    val label: String = "",
+    val secretId: String? = null,
+    val field: String? = null,
+    val memoryKey: String? = null,
+    val secretTitle: String? = null,
+    val secretCategory: String? = null,
+    val secretSite: String? = null,
+    val secretEmail: String? = null,
+    val secretUsername: String? = null,
+    val secretPassword: String? = null,
+    val secretToken: String? = null
 )
 
 data class ProAiMessage(
@@ -35,6 +45,7 @@ data class ProAiSession(
     val updatedAt: Long = System.currentTimeMillis(),
     val lastPackage: String = "",
     val lastScreenLabel: String = "",
+    val workingMemory: Map<String, String> = emptyMap(),
     val messages: List<ProAiMessage> = emptyList()
 )
 
@@ -59,11 +70,25 @@ object ProAiStorage {
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
-    fun getApiKey(context: Context): String =
+    internal fun getLegacyRawApiKey(context: Context): String =
         prefs(context).getString(KEY_API_KEY, "")?.trim().orEmpty()
 
-    fun saveApiKey(context: Context, key: String) {
-        prefs(context).edit().putString(KEY_API_KEY, key.trim()).apply()
+    internal fun saveLegacyRawApiKey(context: Context, key: String) {
+        prefs(context).edit().putString(KEY_API_KEY, key.trim()).commit()
+    }
+
+    fun getApiKey(context: Context): String {
+        val active = ProSecretsVault.getActiveGeminiKeySlot(context)?.apiKey
+        return active?.takeIf { it.isNotBlank() } ?: getLegacyRawApiKey(context)
+    }
+
+    fun saveApiKey(context: Context, key: String, label: String = "") {
+        val clean = key.trim()
+        if (clean.isBlank()) {
+            saveLegacyRawApiKey(context, "")
+            return
+        }
+        ProSecretsVault.addOrActivateGeminiKey(context, clean, label)
     }
 
     fun getSelectedModel(context: Context): String {
@@ -98,12 +123,24 @@ object ProAiStorage {
         prefs(context).edit().putBoolean(KEY_INCLUDE_SCREENSHOT, enabled).apply()
     }
 
+    @Synchronized
     fun loadSessions(context: Context): List<ProAiSession> {
         val raw = prefs(context).getString(KEY_SESSIONS, null) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             (0 until arr.length()).map { i ->
                 val obj = arr.getJSONObject(i)
+                val memObj = obj.optJSONObject("workingMemory")
+                val memMap = LinkedHashMap<String, String>()
+                if (memObj != null) {
+                    val keys = memObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = memObj.optString(k, "")
+                        if (k.isNotBlank() && v.isNotBlank()) memMap[k] = v
+                    }
+                }
+
                 val msgsArr = obj.optJSONArray("messages") ?: JSONArray()
                 val msgs = (0 until msgsArr.length()).map { j ->
                     val m = msgsArr.getJSONObject(j)
@@ -120,7 +157,17 @@ object ProAiStorage {
                             direction = a.optString("direction", "").takeIf { it.isNotBlank() },
                             url = a.optString("url", "").takeIf { it.isNotBlank() },
                             ms = if (a.has("ms") && !a.isNull("ms")) a.optLong("ms") else null,
-                            label = a.optString("label", "")
+                            label = a.optString("label", ""),
+                            secretId = a.optString("secretId", "").takeIf { it.isNotBlank() },
+                            field = a.optString("field", "").takeIf { it.isNotBlank() },
+                            memoryKey = a.optString("memoryKey", "").takeIf { it.isNotBlank() },
+                            secretTitle = a.optString("secretTitle", "").takeIf { it.isNotBlank() },
+                            secretCategory = a.optString("secretCategory", "").takeIf { it.isNotBlank() },
+                            secretSite = a.optString("secretSite", "").takeIf { it.isNotBlank() },
+                            secretEmail = a.optString("secretEmail", "").takeIf { it.isNotBlank() },
+                            secretUsername = a.optString("secretUsername", "").takeIf { it.isNotBlank() },
+                            secretPassword = a.optString("secretPassword", "").takeIf { it.isNotBlank() },
+                            secretToken = a.optString("secretToken", "").takeIf { it.isNotBlank() }
                         )
                     }
                     ProAiMessage(
@@ -140,17 +187,24 @@ object ProAiStorage {
                     updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
                     lastPackage = obj.optString("lastPackage", ""),
                     lastScreenLabel = obj.optString("lastScreenLabel", ""),
+                    workingMemory = memMap,
                     messages = msgs
                 )
             }.sortedByDescending { it.updatedAt }
         }.getOrElse { emptyList() }
     }
 
+    @Synchronized
     fun saveSessions(context: Context, sessions: List<ProAiSession>) {
         val arr = JSONArray()
         sessions.take(25).forEach { s ->
+            val memObj = JSONObject()
+            s.workingMemory.entries.take(40).forEach { (k, v) ->
+                memObj.put(k, v)
+            }
+
             val msgsArr = JSONArray()
-            s.messages.takeLast(50).forEach { m ->
+            s.messages.takeLast(60).forEach { m ->
                 val actArr = JSONArray()
                 m.actions.forEach { a ->
                     actArr.put(
@@ -165,6 +219,16 @@ object ProAiStorage {
                             if (a.url != null) put("url", a.url)
                             if (a.ms != null) put("ms", a.ms)
                             put("label", a.label)
+                            if (a.secretId != null) put("secretId", a.secretId)
+                            if (a.field != null) put("field", a.field)
+                            if (a.memoryKey != null) put("memoryKey", a.memoryKey)
+                            if (a.secretTitle != null) put("secretTitle", a.secretTitle)
+                            if (a.secretCategory != null) put("secretCategory", a.secretCategory)
+                            if (a.secretSite != null) put("secretSite", a.secretSite)
+                            if (a.secretEmail != null) put("secretEmail", a.secretEmail)
+                            if (a.secretUsername != null) put("secretUsername", a.secretUsername)
+                            if (a.secretPassword != null) put("secretPassword", a.secretPassword)
+                            if (a.secretToken != null) put("secretToken", a.secretToken)
                         }
                     )
                 }
@@ -188,6 +252,7 @@ object ProAiStorage {
                     put("updatedAt", s.updatedAt)
                     put("lastPackage", s.lastPackage)
                     put("lastScreenLabel", s.lastScreenLabel)
+                    put("workingMemory", memObj)
                     put("messages", msgsArr)
                 }
             )
@@ -256,6 +321,27 @@ object ProAiStorage {
         }
         saveSessions(context, sessions)
         setActiveSessionId(context, updated.id)
+        return updated
+    }
+
+    @Synchronized
+    fun updateSessionWorkingMemory(
+        context: Context,
+        sessionId: String,
+        updates: Map<String, String>
+    ): ProAiSession? {
+        if (updates.isEmpty()) return null
+        val sessions = loadSessions(context).toMutableList()
+        val idx = sessions.indexOfFirst { it.id == sessionId }
+        if (idx < 0) return null
+        val s = sessions[idx]
+        val nextMem = LinkedHashMap(s.workingMemory)
+        updates.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) nextMem[k.trim()] = v.trim()
+        }
+        val updated = s.copy(workingMemory = nextMem, updatedAt = System.currentTimeMillis())
+        sessions[idx] = updated
+        saveSessions(context, sessions)
         return updated
     }
 

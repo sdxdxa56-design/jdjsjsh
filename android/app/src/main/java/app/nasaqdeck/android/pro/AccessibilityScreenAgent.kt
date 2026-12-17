@@ -17,6 +17,7 @@ import android.util.DisplayMetrics
 import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
 import app.nasaqdeck.android.service.SleepLockAccessibilityService
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +27,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import kotlin.coroutines.resume
+import kotlin.math.abs
 
 data class ScreenNodeSnapshot(
     val id: Int,
@@ -46,6 +48,7 @@ data class ScreenNodeSnapshot(
 ) {
     val centerX: Float get() = (left + right) / 2f
     val centerY: Float get() = (top + bottom) / 2f
+    val area: Int get() = ((right - left).coerceAtLeast(0)) * ((bottom - top).coerceAtLeast(0))
 }
 
 data class ScreenCaptureResult(
@@ -69,6 +72,9 @@ object AccessibilityScreenAgent {
 
     @Volatile
     private var lastScreenHeight: Int = 2400
+
+    @Volatile
+    private var lastBrowserPackage: String? = null
 
     private val browserPackages = setOf(
         "com.android.chrome",
@@ -125,6 +131,9 @@ object AccessibilityScreenAgent {
                     val rootPkg = root.packageName?.toString().orEmpty()
                     if (rootPkg.isNotBlank() && rootPkg != context.packageName && activePkg == "unknown") {
                         activePkg = rootPkg
+                        if (rootPkg in browserPackages) {
+                            lastBrowserPackage = rootPkg
+                        }
                     }
                     traverseNode(
                         node = root,
@@ -133,15 +142,14 @@ object AccessibilityScreenAgent {
                         out = capturedNodes,
                         seenKeys = seenKeys,
                         nextId = { nextId++ },
-                        maxNodes = 95
+                        maxNodes = 175
                     )
                 }
 
-                // Extract URL or page heading heuristic
                 val urlCandidate = capturedNodes.firstOrNull { n ->
                     val vid = n.viewId?.lowercase().orEmpty()
                     val t = n.text.orEmpty()
-                    (vid.contains("url") || vid.contains("location") || vid.contains("address")) &&
+                    (vid.contains("url") || vid.contains("location") || vid.contains("address") || vid.contains("omnibox")) &&
                         t.isNotBlank()
                 }?.text
                 val titleCandidate = capturedNodes.firstOrNull { n ->
@@ -170,9 +178,9 @@ object AccessibilityScreenAgent {
                     if (n.checked != null) add(if (n.checked) "CHECKED" else "UNCHECKED")
                 }.joinToString(",")
                 val label = listOfNotNull(
-                    n.text?.takeIf { it.isNotBlank() }?.let { "text=\"${it.take(120)}\"" },
-                    n.hint?.takeIf { it.isNotBlank() }?.let { "hint=\"${it.take(60)}\"" },
-                    n.desc?.takeIf { it.isNotBlank() && it != n.text }?.let { "desc=\"${it.take(80)}\"" },
+                    n.text?.takeIf { it.isNotBlank() }?.let { "text=\"${it.take(140)}\"" },
+                    n.hint?.takeIf { it.isNotBlank() }?.let { "hint=\"${it.take(70)}\"" },
+                    n.desc?.takeIf { it.isNotBlank() && it != n.text }?.let { "desc=\"${it.take(90)}\"" },
                     n.viewId?.substringAfterLast('/')?.takeIf { it.isNotBlank() }?.let { "id=$it" }
                 ).joinToString(" ")
                 val shortCls = n.className.substringAfterLast('.')
@@ -223,7 +231,7 @@ object AccessibilityScreenAgent {
         runCatching {
             val windows = service.windows
             for (win in windows) {
-                if (win.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
+                if (win.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
                 val root = win.root ?: continue
                 val pkg = root.packageName?.toString().orEmpty()
                 if (isIgnoredPackage(context, pkg)) continue
@@ -239,7 +247,6 @@ object AccessibilityScreenAgent {
                 appRoots.add(0, active)
             }
         }
-        // Prioritize browser windows first if multiple application windows are present
         return appRoots.sortedByDescending { root ->
             val pkg = root.packageName?.toString().orEmpty()
             if (pkg in browserPackages) 2 else 1
@@ -256,12 +263,12 @@ object AccessibilityScreenAgent {
         maxNodes: Int,
         depth: Int = 0
     ) {
-        if (out.size >= maxNodes || depth > 26) return
+        if (out.size >= maxNodes || depth > 30) return
         if (!node.isVisibleToUser) return
 
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        val clippedOk = rect.width() > 4 && rect.height() > 4 &&
+        val clippedOk = rect.width() > 3 && rect.height() > 3 &&
             rect.right > 0 && rect.bottom > 0 &&
             rect.left < screenW && rect.top < screenH
 
@@ -271,8 +278,14 @@ object AccessibilityScreenAgent {
             node.hintText?.toString()?.trim()?.replace('\n', ' ')
         } else null
         val viewId = node.viewIdResourceName
-        val editable = node.isEditable
-        val clickable = node.isClickable
+        val clsName = node.className?.toString().orEmpty()
+        val editable = node.isEditable || clsName.contains("EditText", ignoreCase = true)
+        val isInteractiveRole = clsName.contains("Button", ignoreCase = true) ||
+            clsName.contains("CheckBox", ignoreCase = true) ||
+            clsName.contains("Switch", ignoreCase = true) ||
+            clsName.contains("Spinner", ignoreCase = true) ||
+            clsName.contains("Tab", ignoreCase = true)
+        val clickable = node.isClickable || (isInteractiveRole && node.isEnabled)
         val scrollable = node.isScrollable
         val checked = if (node.isCheckable) node.isChecked else null
 
@@ -291,7 +304,7 @@ object AccessibilityScreenAgent {
                     ScreenNodeSnapshot(
                         id = nextId(),
                         pkg = node.packageName?.toString().orEmpty(),
-                        className = node.className?.toString().orEmpty(),
+                        className = clsName,
                         viewId = viewId,
                         text = text,
                         desc = desc,
@@ -322,7 +335,7 @@ object AccessibilityScreenAgent {
         service: SleepLockAccessibilityService
     ): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        return withTimeoutOrNull(2600L) {
+        return withTimeoutOrNull(2800L) {
             suspendCancellableCoroutine { cont ->
                 runCatching {
                     service.takeScreenshot(
@@ -338,7 +351,7 @@ object AccessibilityScreenAgent {
                                     val softBitmap = rawBitmap.copy(Bitmap.Config.ARGB_8888, false)
                                     rawBitmap.recycle()
 
-                                    val maxW = 820
+                                    val maxW = 860
                                     val scaled = if (softBitmap.width > maxW) {
                                         val ratio = maxW.toFloat() / softBitmap.width.toFloat()
                                         val targetH = (softBitmap.height * ratio).toInt().coerceAtLeast(1)
@@ -350,7 +363,7 @@ object AccessibilityScreenAgent {
                                     }
 
                                     val baos = ByteArrayOutputStream()
-                                    scaled.compress(Bitmap.CompressFormat.JPEG, 66, baos)
+                                    scaled.compress(Bitmap.CompressFormat.JPEG, 70, baos)
                                     scaled.recycle()
                                     Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
                                 }.getOrNull()
@@ -377,37 +390,56 @@ object AccessibilityScreenAgent {
         val service = SleepLockAccessibilityService.instance ?: return false
         val snap = lastNodes[nodeId] ?: return false
 
-        // For browsers/WebViews, gesture tap at center coordinates is far more reliable on HTML links/buttons
-        val preferGesture = snap.pkg in browserPackages || snap.className.contains("WebView", ignoreCase = true)
-        if (!preferGesture) {
+        val isWeb = snap.pkg in browserPackages || snap.className.contains("WebView", ignoreCase = true)
+        if (!isWeb) {
             val clickedNative = withContext(Dispatchers.Main) {
                 val live = findLiveNodeMatching(context, service, snap)
-                if (live != null && live.isClickable) {
-                    live.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                } else false
+                tryClickNodeOrAncestor(live)
             }
             if (clickedNative) return true
         }
-        return tapAbsolute(service, snap.centerX, snap.centerY)
+
+        // Dispatch crisp tap gesture at center; fallback to ancestor ACTION_CLICK if cancelled
+        val tapped = tapAbsolute(service, snap.centerX, snap.centerY, durationMs = 110L)
+        if (tapped) return true
+
+        return withContext(Dispatchers.Main) {
+            val live = findLiveNodeMatching(context, service, snap)
+            tryClickNodeOrAncestor(live)
+        }
+    }
+
+    private fun tryClickNodeOrAncestor(node: AccessibilityNodeInfo?): Boolean {
+        var cur = node
+        var hops = 0
+        while (cur != null && hops <= 3) {
+            if (cur.isClickable) {
+                if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            }
+            cur = cur.parent
+            hops++
+        }
+        return false
     }
 
     suspend fun tapNormalized(xNorm: Float, yNorm: Float): Boolean {
         val service = SleepLockAccessibilityService.instance ?: return false
         val x = (xNorm.coerceIn(0.01f, 0.99f)) * lastScreenWidth
         val y = (yNorm.coerceIn(0.01f, 0.99f)) * lastScreenHeight
-        return tapAbsolute(service, x, y)
+        return tapAbsolute(service, x, y, durationMs = 110L)
     }
 
     private suspend fun tapAbsolute(
         service: SleepLockAccessibilityService,
         x: Float,
-        y: Float
+        y: Float,
+        durationMs: Long = 105L
     ): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         return withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
                 val path = Path().apply { moveTo(x, y) }
-                val stroke = GestureDescription.StrokeDescription(path, 0L, 90L)
+                val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
                 val gesture = GestureDescription.Builder().addStroke(stroke).build()
                 val ok = service.dispatchGesture(
                     gesture,
@@ -427,6 +459,17 @@ object AccessibilityScreenAgent {
         }
     }
 
+    suspend fun fillNodeWithSecret(
+        context: Context,
+        nodeId: Int,
+        secretId: String,
+        field: String,
+        submitAfter: Boolean = false
+    ): Boolean {
+        val value = ProSecretsVault.getSecretFieldValue(context, secretId, field) ?: return false
+        return fillNode(context, nodeId, value, submitAfter)
+    }
+
     suspend fun fillNode(
         context: Context,
         nodeId: Int,
@@ -436,35 +479,55 @@ object AccessibilityScreenAgent {
         val service = SleepLockAccessibilityService.instance ?: return false
         val snap = lastNodes[nodeId] ?: return false
 
-        // Tap first to focus web/native input cleanly
-        tapAbsolute(service, snap.centerX, snap.centerY)
-        delay(220L)
+        // Tap precisely inside the target node to focus ONLY this exact field
+        tapAbsolute(service, snap.centerX, snap.centerY, durationMs = 95L)
+        delay(280L)
 
         var filled = withContext(Dispatchers.Main) {
-            val target = findLiveEditableOrMatching(context, service, snap) ?: return@withContext false
+            val target = findStrictEditableMatching(context, service, snap) ?: return@withContext false
             runCatching { target.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+            runCatching { target.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+
+            // Select existing text so it replaces cleanly instead of appending
+            val existingLen = target.text?.length ?: snap.text?.length ?: 0
+            if (existingLen > 0) {
+                val selArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, existingLen)
+                }
+                runCatching { target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs) }
+            }
+
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
-            if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-                return@withContext true
+            val setOk = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            if (setOk) {
+                // On WebViews/React forms, verify text actually landed (or trigger paste if cleared/ignored)
+                target.refresh()
+                val after = target.text?.toString().orEmpty()
+                if (after == text || (text.isNotEmpty() && after.isNotEmpty() && after != snap.text)) {
+                    return@withContext true
+                }
             }
-            // Clipboard paste fallback (works on Chromium WebView inputs where ACTION_SET_TEXT is ignored)
+
+            // Clipboard paste fallback (works reliably on React / WebView inputs)
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("NasaqProAI", text))
-            // Select existing text if possible then paste
-            val selArgs = Bundle().apply {
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, snap.text?.length ?: 0)
+            if (existingLen > 0) {
+                val selArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, existingLen)
+                }
+                runCatching { target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs) }
             }
-            runCatching { target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs) }
-            target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            target.performAction(AccessibilityNodeInfo.ACTION_PASTE) || setOk
         }
 
         if (filled && submitAfter) {
-            delay(180L)
+            delay(200L)
             withContext(Dispatchers.Main) {
-                val target = findLiveEditableOrMatching(context, service, snap)
+                val target = findStrictEditableMatching(context, service, snap)
                 if (target != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     runCatching {
                         target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
@@ -477,24 +540,95 @@ object AccessibilityScreenAgent {
 
     suspend fun scrollScreen(direction: String): Boolean {
         val service = SleepLockAccessibilityService.instance ?: return false
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val dir = direction.lowercase().trim()
 
-        val w = lastScreenWidth.toFloat()
-        val h = lastScreenHeight.toFloat()
-        val (sx, sy, ex, ey) = when (direction.lowercase()) {
-            "up" -> listOf(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.75f)
-            "left" -> listOf(w * 0.25f, h * 0.5f, w * 0.80f, h * 0.5f)
-            "right" -> listOf(w * 0.80f, h * 0.5f, w * 0.25f, h * 0.5f)
-            else -> listOf(w * 0.5f, h * 0.75f, w * 0.5f, h * 0.28f) // down
+        // 1. Try smooth middle-safe-zone touch swipe first (avoids browser top bar & bottom nav bar)
+        val gestureOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val w = lastScreenWidth.toFloat()
+            val h = lastScreenHeight.toFloat()
+            val (sx, sy, ex, ey) = when (dir) {
+                "up" -> listOf(w * 0.5f, h * 0.28f, w * 0.5f, h * 0.76f)
+                "left" -> listOf(w * 0.22f, h * 0.5f, w * 0.82f, h * 0.5f)
+                "right" -> listOf(w * 0.82f, h * 0.5f, w * 0.22f, h * 0.5f)
+                "top" -> listOf(w * 0.5f, h * 0.22f, w * 0.5f, h * 0.86f)
+                "bottom" -> listOf(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.16f)
+                else -> listOf(w * 0.5f, h * 0.70f, w * 0.5f, h * 0.24f) // down
+            }
+            dispatchSwipe(service, sx, sy, ex, ey, if (dir == "top" || dir == "bottom") 320L else 480L)
+        } else false
+
+        // 2. Also attempt native Accessibility scroll action on the largest scrollable container as reinforcement / fallback
+        val actionOk = withContext(Dispatchers.Main) {
+            val ctx = service.applicationContext
+            val roots = collectTargetRoots(ctx, service)
+            val scrollAction = when (dir) {
+                "up", "top", "left" -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                else -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            }
+            var bestScrollNode: AccessibilityNodeInfo? = null
+            var bestArea = 0
+            val r = Rect()
+
+            fun findScrollable(node: AccessibilityNodeInfo, depth: Int) {
+                if (depth > 22) return
+                if (node.isScrollable && node.isVisibleToUser) {
+                    node.getBoundsInScreen(r)
+                    val area = (r.width().coerceAtLeast(0)) * (r.height().coerceAtLeast(0))
+                    if (area > bestArea) {
+                        bestArea = area
+                        bestScrollNode = node
+                    }
+                }
+                for (i in 0 until node.childCount) {
+                    val c = node.getChild(i) ?: continue
+                    findScrollable(c, depth + 1)
+                }
+            }
+            roots.forEach { findScrollable(it, 0) }
+            bestScrollNode?.performAction(scrollAction) ?: false
         }
 
+        return gestureOk || actionOk
+    }
+
+    suspend fun scrollUntilText(
+        context: Context,
+        targetText: String,
+        direction: String = "down",
+        maxSwipes: Int = 5
+    ): Boolean {
+        val cleanTarget = targetText.trim()
+        if (cleanTarget.isBlank()) return false
+        repeat(maxSwipes.coerceIn(1, 7)) {
+            val snap = captureScreen(context, includeScreenshot = false)
+            val found = snap.nodes.any { n ->
+                n.text?.contains(cleanTarget, ignoreCase = true) == true ||
+                    n.desc?.contains(cleanTarget, ignoreCase = true) == true ||
+                    n.hint?.contains(cleanTarget, ignoreCase = true) == true
+            }
+            if (found) return true
+            scrollScreen(direction)
+            delay(450L)
+        }
+        return false
+    }
+
+    private suspend fun dispatchSwipe(
+        service: SleepLockAccessibilityService,
+        sx: Float,
+        sy: Float,
+        ex: Float,
+        ey: Float,
+        durationMs: Long
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         return withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
                 val path = Path().apply {
                     moveTo(sx, sy)
                     lineTo(ex, ey)
                 }
-                val stroke = GestureDescription.StrokeDescription(path, 0L, 340L)
+                val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
                 val gesture = GestureDescription.Builder().addStroke(stroke).build()
                 val ok = service.dispatchGesture(
                     gesture,
@@ -523,6 +657,18 @@ object AccessibilityScreenAgent {
 
     fun openUrlInBrowser(context: Context, url: String): Boolean {
         val normalized = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
+        val browserPkg = lastBrowserPackage
+        if (!browserPkg.isNullOrBlank()) {
+            val targetedOk = runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(normalized))
+                        .setPackage(browserPkg)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                true
+            }.getOrElse { false }
+            if (targetedOk) return true
+        }
         return runCatching {
             context.startActivity(
                 Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -538,18 +684,27 @@ object AccessibilityScreenAgent {
     ): AccessibilityNodeInfo? {
         val roots = collectTargetRoots(context, service)
         var best: AccessibilityNodeInfo? = null
-        var bestDist = Int.MAX_VALUE
+        var bestScore = Int.MAX_VALUE
         val r = Rect()
 
         fun search(node: AccessibilityNodeInfo, depth: Int) {
-            if (depth > 26) return
+            if (depth > 30) return
             node.getBoundsInScreen(r)
-            val dx = kotlin.math.abs(r.centerX() - snap.centerX.toInt())
-            val dy = kotlin.math.abs(r.centerY() - snap.centerY.toInt())
+            val dx = abs(r.centerX() - snap.centerX.toInt())
+            val dy = abs(r.centerY() - snap.centerY.toInt())
             val dist = dx + dy
-            if (dist < 42 && dist < bestDist) {
-                bestDist = dist
-                best = node
+            if (dist < 75) {
+                var penalty = dist
+                if (!snap.viewId.isNullOrBlank() && node.viewIdResourceName == snap.viewId) {
+                    penalty -= 30
+                }
+                if (!snap.text.isNullOrBlank() && node.text?.toString() == snap.text) {
+                    penalty -= 20
+                }
+                if (penalty < bestScore) {
+                    bestScore = penalty
+                    best = node
+                }
             }
             for (i in 0 until node.childCount) {
                 val child = node.getChild(i) ?: continue
@@ -561,30 +716,43 @@ object AccessibilityScreenAgent {
         return best
     }
 
-    private fun findLiveEditableOrMatching(
+    /**
+     * Strict editable matcher anchored to the exact bounds/viewId of [snap].
+     * Never steals focus onto an unrelated EditText elsewhere on the screen.
+     */
+    private fun findStrictEditableMatching(
         context: Context,
         service: SleepLockAccessibilityService,
         snap: ScreenNodeSnapshot
     ): AccessibilityNodeInfo? {
         val roots = collectTargetRoots(context, service)
-        // Prefer currently focused input node first
+        val r = Rect()
+
+        // 1. Check focused input ONLY if physically inside/near snap bounds (< 100px)
         for (root in roots) {
             val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            if (focused != null && focused.isEditable) return focused
+            if (focused != null && focused.isEditable) {
+                focused.getBoundsInScreen(r)
+                val dist = abs(r.centerX() - snap.centerX.toInt()) + abs(r.centerY() - snap.centerY.toInt())
+                if (dist <= 105) return focused
+            }
         }
-        val byBounds = findLiveNodeMatching(context, service, snap)
-        if (byBounds != null && byBounds.isEditable) return byBounds
 
-        // Find nearest editable node
+        // 2. Exact bounds + viewId editable node match
+        val byBounds = findLiveNodeMatching(context, service, snap)
+        if (byBounds != null && (byBounds.isEditable || byBounds.className?.toString()?.contains("EditText", true) == true)) {
+            return byBounds
+        }
+
+        // 3. Nearest visible editable node strictly within 130px of target node
         var bestEditable: AccessibilityNodeInfo? = null
-        var bestDist = Int.MAX_VALUE
-        val r = Rect()
+        var bestDist = 135
         fun walk(node: AccessibilityNodeInfo, depth: Int) {
-            if (depth > 26) return
-            if (node.isEditable && node.isVisibleToUser) {
+            if (depth > 30) return
+            val isEdit = node.isEditable || node.className?.toString()?.contains("EditText", true) == true
+            if (isEdit && node.isVisibleToUser) {
                 node.getBoundsInScreen(r)
-                val dist = kotlin.math.abs(r.centerX() - snap.centerX.toInt()) +
-                    kotlin.math.abs(r.centerY() - snap.centerY.toInt())
+                val dist = abs(r.centerX() - snap.centerX.toInt()) + abs(r.centerY() - snap.centerY.toInt())
                 if (dist < bestDist) {
                     bestDist = dist
                     bestEditable = node

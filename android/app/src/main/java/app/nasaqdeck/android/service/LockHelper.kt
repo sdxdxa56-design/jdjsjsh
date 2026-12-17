@@ -9,7 +9,9 @@ import android.content.Intent
 import android.os.Build
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
+import app.nasaqdeck.android.BuildConfig
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+import app.nasaqdeck.android.pro.ProSecretsCaptureEngine
 
 class SleepLockAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
@@ -19,7 +21,9 @@ class SleepLockAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Passive listener solely for GLOBAL_ACTION_LOCK_SCREEN invocation
+        if (BuildConfig.IS_PRO_EDITION) {
+            ProSecretsCaptureEngine.onAccessibilityEvent(this, event)
+        }
     }
 
     override fun onInterrupt() {}

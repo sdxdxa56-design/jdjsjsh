@@ -169,29 +169,29 @@ jobs:
       - name: Stage Separate APK Outputs & Store Submission Bundle
         run: |
           mkdir -p dist-apk/release-bundle/store-assets dist-apk/pro dist-apk/debug dist-apk/standalone dist-apk/admin
-          cp android/app/build/outputs/apk/full/release/app-full-release.apk dist-apk/release-bundle/NasaqDeck-v1.3.1-release.apk
-          cp android/app/build/outputs/apk/pro/release/app-pro-release.apk dist-apk/pro/NasaqDeck-Pro-v1.3.1-release.apk
-          cp android/app/build/outputs/apk/admin/release/app-admin-release.apk dist-apk/admin/NasaqDeck-Admin-v1.3.1-release.apk
+          cp android/app/build/outputs/apk/full/release/app-full-release.apk dist-apk/release-bundle/NasaqDeck-v1.4.0-release.apk
+          cp android/app/build/outputs/apk/pro/release/app-pro-release.apk dist-apk/pro/NasaqDeck-Pro-v1.4.0-release.apk
+          cp android/app/build/outputs/apk/admin/release/app-admin-release.apk dist-apk/admin/NasaqDeck-Admin-v1.4.0-release.apk
           if [ -d store-assets ]; then
             cp -r store-assets/* dist-apk/release-bundle/store-assets/ || true
             if [ -f store-assets/README-STORE-INFO.txt ]; then
               cp store-assets/README-STORE-INFO.txt dist-apk/release-bundle/README-STORE-INFO.txt
             fi
           fi
-          (cd dist-apk/release-bundle && zip -r ../NasaqDeck-v1.3.1-Release-With-Store-Images.zip .)
-          cp android/app/build/outputs/apk/full/debug/app-full-debug.apk dist-apk/debug/NasaqDeck-v1.3.1-debug.apk
-          cp android/app/build/outputs/apk/timer/release/app-timer-release.apk dist-apk/standalone/NasaqDeck-timer-v1.3.1-release.apk
-          cp android/app/build/outputs/apk/pdf/release/app-pdf-release.apk dist-apk/standalone/NasaqDeck-pdf-v1.3.1-release.apk
-          cp android/app/build/outputs/apk/scanner/release/app-scanner-release.apk dist-apk/standalone/NasaqDeck-scanner-v1.3.1-release.apk
-          cp android/app/build/outputs/apk/tasks/release/app-tasks-release.apk dist-apk/standalone/NasaqDeck-tasks-v1.3.1-release.apk
-          cp android/app/build/outputs/apk/mikrotik/release/app-mikrotik-release.apk dist-apk/standalone/NasaqDeck-mikrotik-v1.3.1-release.apk
+          (cd dist-apk/release-bundle && zip -r ../NasaqDeck-v1.4.0-Release-With-Store-Images.zip .)
+          cp android/app/build/outputs/apk/full/debug/app-full-debug.apk dist-apk/debug/NasaqDeck-v1.4.0-debug.apk
+          cp android/app/build/outputs/apk/timer/release/app-timer-release.apk dist-apk/standalone/NasaqDeck-timer-v1.4.0-release.apk
+          cp android/app/build/outputs/apk/pdf/release/app-pdf-release.apk dist-apk/standalone/NasaqDeck-pdf-v1.4.0-release.apk
+          cp android/app/build/outputs/apk/scanner/release/app-scanner-release.apk dist-apk/standalone/NasaqDeck-scanner-v1.4.0-release.apk
+          cp android/app/build/outputs/apk/tasks/release/app-tasks-release.apk dist-apk/standalone/NasaqDeck-tasks-v1.4.0-release.apk
+          cp android/app/build/outputs/apk/mikrotik/release/app-mikrotik-release.apk dist-apk/standalone/NasaqDeck-mikrotik-v1.4.0-release.apk
           ls -lh dist-apk/ dist-apk/release-bundle/ dist-apk/pro/ dist-apk/admin/ dist-apk/debug/ dist-apk/standalone/
 
       - name: Upload Pro Edition APK (NasaqDeck-Pro)
         uses: actions/upload-artifact@v4
         with:
           name: NasaqDeck-Pro-APK
-          path: dist-apk/pro/NasaqDeck-Pro-v1.3.1-release.apk
+          path: dist-apk/pro/NasaqDeck-Pro-v1.4.0-release.apk
 
       - name: Upload Release APK + Store Images Bundle ZIP
         uses: actions/upload-artifact@v4
@@ -203,7 +203,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: NasaqDeck-Admin-Control-APK
-          path: dist-apk/admin/NasaqDeck-Admin-v1.3.1-release.apk
+          path: dist-apk/admin/NasaqDeck-Admin-v1.4.0-release.apk
 
       - name: Upload Store Requirements Only ZIP (No APK)
         uses: actions/upload-artifact@v4
@@ -215,7 +215,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: NasaqDeck-Debug-APK
-          path: dist-apk/debug/NasaqDeck-v1.3.1-debug.apk
+          path: dist-apk/debug/NasaqDeck-v1.4.0-debug.apk
 
       - name: Upload Standalone Single-Feature APKs
         uses: actions/upload-artifact@v4
@@ -226,22 +226,22 @@ jobs:
       - name: Publish GitHub Release with All APKs & Store ZIP Bundle
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.3.1-build-${{ github.run_number }}
-          name: NasaqDeck & NasaqDeck Pro v1.3.1 (Build #${{ github.run_number }})
+          tag_name: v1.4.0-build-${{ github.run_number }}
+          name: NasaqDeck & NasaqDeck Pro v1.4.0 (Build #${{ github.run_number }})
           fail_on_unmatched_files: true
           body: |
-            تم بناء حزم **نَسَق دِك | NasaqDeck v1.3.1 (النسخة العادية + نسخة Pro بالذكاء العائم)** بنجاح:
-            - **نسخة Pro (نفس الاسم `نَسَق دِك | NasaqDeck` ونفس الحزمة `app.nasaqdeck.android` + الدائرة العائمة الذكية Gemini AI):** `NasaqDeck-Pro-v1.3.1-release.apk`
-            - **النسخة العادية المعتمدة لمتجر APKPure (موقّعة بمفتاح Release):** `NasaqDeck-v1.3.1-release.apk` (`app.nasaqdeck.android`)
-            - **تطبيق المطور المستقل (للإدارة وإرسال الإشعارات والتحديث الإجباري فقط — لا يُرفع للمتجر):** `NasaqDeck-Admin-v1.3.1-release.apk` (`app.nasaqdeck.admin`)
+            تم بناء حزم **نَسَق دِك | NasaqDeck v1.4.0 (النسخة العادية + نسخة Pro بالذكاء العائم)** بنجاح:
+            - **نسخة Pro (نفس الاسم `نَسَق دِك | NasaqDeck` ونفس الحزمة `app.nasaqdeck.android` + الدائرة العائمة الذكية Gemini AI):** `NasaqDeck-Pro-v1.4.0-release.apk`
+            - **النسخة العادية المعتمدة لمتجر APKPure (موقّعة بمفتاح Release):** `NasaqDeck-v1.4.0-release.apk` (`app.nasaqdeck.android`)
+            - **تطبيق المطور المستقل (للإدارة وإرسال الإشعارات والتحديث الإجباري فقط — لا يُرفع للمتجر):** `NasaqDeck-Admin-v1.4.0-release.apk` (`app.nasaqdeck.admin`)
             - **بصمة التوقيع:** `${{ env.APK_SHA256 }}`
-            - **حزمة التجربة فقط (لا تُرفع للمتجر):** `NasaqDeck-v1.3.1-debug.apk`
+            - **حزمة التجربة فقط (لا تُرفع للمتجر):** `NasaqDeck-v1.4.0-debug.apk`
             - **تطبيقات الأدوات المستقلة:** المؤقت العائم (`app.nasaqdeck.timer`)، قارئ PDF والصور العربي (`app.nasaqdeck.pdf`)، الماسح (`app.nasaqdeck.scanner`)، منبه المهام (`app.nasaqdeck.tasks`)، عارض المايكروتك (`app.nasaqdeck.mikrotik`).
           files: |
-            dist-apk/pro/NasaqDeck-Pro-v1.3.1-release.apk
-            dist-apk/NasaqDeck-v1.3.1-Release-With-Store-Images.zip
-            dist-apk/release-bundle/NasaqDeck-v1.3.1-release.apk
-            dist-apk/admin/NasaqDeck-Admin-v1.3.1-release.apk
-            dist-apk/debug/NasaqDeck-v1.3.1-debug.apk
+            dist-apk/pro/NasaqDeck-Pro-v1.4.0-release.apk
+            dist-apk/NasaqDeck-v1.4.0-Release-With-Store-Images.zip
+            dist-apk/release-bundle/NasaqDeck-v1.4.0-release.apk
+            dist-apk/admin/NasaqDeck-Admin-v1.4.0-release.apk
+            dist-apk/debug/NasaqDeck-v1.4.0-debug.apk
             dist-apk/standalone/*.apk
 

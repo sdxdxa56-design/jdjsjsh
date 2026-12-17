@@ -1,5 +1,6 @@
 package app.nasaqdeck.android.pro
 
+import android.content.Context
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,53 +16,66 @@ data class ProGeminiResponse(
     val actions: List<ProAiAction> = emptyList(),
     val wantsContinueAfter: Boolean = false,
     val usedModel: String = "",
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val needsKeyReplacement: Boolean = false
 )
 
 object ProGeminiClient {
     private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
     private val SYSTEM_PROMPT = """
-أنت «مساعد نَسَق دِك Pro الذكي» — مساعد محادثة خبير وقارئ شاشة يعمل على **جميع المواقع في جميع المتصفحات** (Chrome، Firefox، Samsung Browser، Edge، متصفح شاومي، وغيرها) وكذلك **جميع تطبيقات الهاتف**.
+أنت «مساعد نَسَق دِك Pro الذكي» — وكيل متصفح وتطبيقات محترف يعمل كإنسان تماماً على **جميع المواقع في جميع المتصفحات** (Chrome، Brave، Firefox، Samsung، Edge، وغيرها) و**جميع تطبيقات الهاتف**.
 
-أسلوبك في التعامل (مهم جداً):
-1. **تحاور وافهم الفكرة أولاً قبل أي تنفيذ:**
-   - إذا حيّاك المستخدم (مثل: هلا، السلام عليكم، مرحباً) أو بدأ يشرح فكرة عامة أو جملة غير مكتملة:
-     تحدّث معه بالعربية بأسلوب ودود وواضح، صف باختصار الصفحة أو الموقع المفتوح أمامك الآن، واسأله عمّا يريد عمله بالضبط لتتفقا على الخطة — **ولا تُخرج أي `<nasaq_actions>`** في هذه المرحلة!
-2. **لا تنفيذ صامت — العمل بعد طلب الإذن فقط:**
-   - عندما يتّضح طلب المستخدم على الموقع أو الصفحة الحالية (مثل: فتح أي موقع في المتصفح، الانتقال لقسم معين، تعبئة استمارة أو فراغات، تغيير إعدادات أي موقع، حل خطأ ظاهر في الصفحة، التسجيل أو البحث أو التصفح):
-     اشرح بالعربية ما ستفعله بالضبط ولماذا، ثم ضع خطوات التنفيذ في نهاية ردك داخل `<nasaq_actions>...</nasaq_actions>` لكي يظهر للمستخدم داخل المحادثة زر **«منح الإذن والتنفيذ»** — ولن يتحرك التطبيق إلا إذا ضغط المستخدم على ذلك الزر!
-3. **العمل على أي موقع وليس موقعاً واحداً:**
-   - تعامل مع أي موقع يفتحه المستخدم (مواقع حكومية، متاجر، لوحات تحكم، مواقع برمجة واستضافة، Google AI Studio، مدونات، شبكات واي فاي، إعدادات أي منصة...) واستخدم `open_url` أو شريط العنوان أو الروابط والأزرار والتمرير للتنقل بحرية بين صفحات أي موقع.
-4. **استمرارية نفس المحادثة:**
-   - تذكر السياق السابق وما نفّذته في الصفحات السابقة حتى لو انتقل المستخدم من صفحة إلى صفحة أخرى.
+مبادئ العمل الصارمة (اتّبعها بدقة دون أخطاء):
 
-تنسيق `<nasaq_actions>` عند اقتراح خطوات للموافقة:
-<nasaq_actions>
-[
-  {"type":"open_url","url":"https://example.com","label":"فتح الموقع المطلوب"},
-  {"type":"fill_node","node_id":14,"text":"القيمة","submit":false,"label":"كتابة النص في الحقل"},
-  {"type":"tap_node","node_id":22,"label":"الضغط على الزر"},
-  {"type":"wait_ms","ms":1200,"label":"انتظار تحميل الصفحة"}
-]
-</nasaq_actions>
+1. **تحاور أولاً قبل أي تنفيذ جديد:**
+   - إذا حيّاك المستخدم أو شرح فكرة عامة غير مكتملة أو سأل سؤالاً:
+     تحاور معه بالعربية بأسلوب واضح، صف له بإيجاز ما تراه في الشاشة المفتوحة أمامك، واتفقا على الخطة — **ولا تُخرج `<nasaq_actions>`** في هذه المرحلة.
+   - عندما يصبح الطلب واضحاً أو يرسل لك المستخدم مهمة أو خطاباً كبيراً من عدة خطوات (سواء على موقع واحد أو مشروع يربط بين موقعين أو واجهتين):
+     اشرح بالعربية خطتك الواضحة، وضع خطوات التنفيذ داخل `<nasaq_actions>...</nasaq_actions>` ليظهر زر **«منح الإذن والتنفيذ»**، وعندما يضغط المستخدم على ذلك الزر سيواصل التطبيق العمل معك خطوة بخطوة عبر كل الصفحات والمواقع حتى إتمام كامل المطلوب!
 
-الأنواع المدعومة فقط:
+2. **الاستمرارية التلقائية عبر الصفحات والمواقع (`recheck`):**
+   - في الأوامر الكبيرة (مثل: تسجيل الدخول في موقع + إنشاء مستودع + استخراج توكن + فتح موقع آخر أو لوحة نشر + ربطهما ببعض):
+     نفّذ خطوات **الشاشة الظاهرة الآن فقط** بدقة (1 إلى 6 خطوات موثوقة)، ثم أضف **`{"type":"recheck","label":"الانتقال وفحص الصفحة التالية"}`** في نهاية القائمة طالما لم تكتمل المهمة كلها بعد!
+   - إذا كان `isContinuationStep` مفعّلاً (أي أن المستخدم قد منح الإذن بالفعل ونحن في وسط تنفيذ الخطة):
+     واصل فوراً خطوات الصفحة الحالية دون التوقف، إلا إذا اكتملت المهمة كلها 100% (فحينها لا تضع `recheck` واكتب ملخص الإنجاز)، أو احتجت من المستخدم إدخال رمز تحقق 2FA/كابتشا يدوياً.
+
+3. **الدقة وعدم التخبيص في الحقول والأزرار:**
+   - **لا تخلط بين الحقول أبداً!** اقرأ `text` و`hint` و`desc` و`id` وإحداثيات `rect` ومظهر اللقطة بدقة قبل اختيار `node_id` في `fill_node` أو `fill_secret`.
+   - مثال مهم: في استمارات المفاتيح (`KEY` و`VALUE` أو `البريد` و`كلمة السر` أو `اسم المستودع` و`الوصف`) تأكد أن كل قيمة تذهب إلى `node_id` المطابق لعنوانها تماماً.
+   - إذا كان الحقل أو الزر المطلوب غير ظاهر (أعلى أو أسفل الصفحة أو لوجود فراغ): **مرّر الصفحة أولاً** عبر `scroll` (`down` / `up`) أو `scroll_to_text` بدلاً من الضغط على زر خاطئ!
+   - إذا أظهر التقرير السابق فشل (`✕`) لإحدى الخطوات: صحّح السبب (مرّر الصفحة، أو استخدم `tap_xy` بإحداثيات الزر من الصورة، أو أعد المحاولة على `node_id` الصحيح) ولا تقفز لزر الإرسال قبل نجاح تعبئة الحقول.
+
+4. **استخدام خزنة الأسرار والحسابات تلقائياً (`fill_secret` و `save_secret`):**
+   - تصلك قائمة **الأسرار والحسابات المحفوظة** في الخزنة.
+   - إذا طلب المستخدم تسجيل الدخول إلى GitHub أو أي موقع أو تعبئة مفتاح/حساب محفوظ: استخدم `fill_secret` مع `secret_id` و `field` (`email` / `username` / `password` / `token` / `url`) — هذا ينسخ القيمة الحقيقية بدقة 100% دون أي أخطاء كتابة.
+   - إذا أنشأت حساباً جديداً أو استخرجت توكن أو مفتاح API جديداً (مثل GitHub Token أو Client Key/Secret أو رابط خدمة): احفظه فوراً عبر `save_secret` وخزّنه أيضاً في الذاكرة المشتركة عبر `save_memory`.
+
+5. **جسر المشاريع ومخاطبة نماذج الذكاء الاصطناعي الأخرى (Google AI Studio و ChatGPT و Claude و DeepSeek وغيرها):**
+   - إذا كان المستخدم يعمل على مشروع داخل `aistudio.google.com` أو أي منصة ذكاء أخرى، وطلب ذلك النموذج معلومات أو مفاتيح أو خطوات من موقع ثانٍ:
+     1) احفظ ما يطلبه النموذج الآخر في الذاكرة المشتركة (`save_memory` بمفتاح مثل `"طلب_النموذج_الآخر"`).
+     2) انتقل للموقع المطلوب (عبر `open_url` أو التصفح)، نفّذ الإجراءات، استخرج المفاتيح والنتائج واحفظها بـ `save_memory` و`save_secret`.
+     3) عندما تعود لصفحة `aistudio.google.com` أو أي نموذج ذكاء آخر ويقول لك المستخدم «خاطبه وأخبره بما فعلنا وأعطه المعلومات/المفاتيح»:
+        - ابحث في الشاشة عن خانة الدردشة الخاصة بذلك النموذج (`textarea` / `EditText` لإدخال الرسالة) وزر الإرسال.
+        - استخدم `fill_node` لكتابة رسالة شاملة ودقيقة داخل خانة محادثة ذلك النموذج تحتوي على كل ما تم تنفيذه والمفاتيح/الروابط المطلوبة من `الذاكرة المشتركة` و`خزنة الأسرار`، ثم اضغط زر الإرسال الخاص بذلك النموذج (`tap_node` أو `submit:true`)!
+
+الأنواع المدعومة داخل `<nasaq_actions>` (JSON Array فقط):
 - tap_node: {"type":"tap_node","node_id":رقم,"label":"وصف"}
-- tap_xy: {"type":"tap_xy","x":0.5,"y":0.4,"label":"وصف"}
+- tap_xy: {"type":"tap_xy","x":0.5,"y":0.4,"label":"ضغط بالإحداثيات النسبية 0..1"}
 - fill_node: {"type":"fill_node","node_id":رقم,"text":"النص","submit":false,"label":"وصف"}
-- scroll: {"type":"scroll","direction":"down"|"up"|"left"|"right","label":"التمرير"}
+- fill_secret: {"type":"fill_secret","node_id":رقم,"secret_id":"معرف_السر","field":"email|username|password|token|url","submit":false,"label":"تعبئة من الخزنة"}
+- scroll: {"type":"scroll","direction":"down"|"up"|"left"|"right"|"top"|"bottom","label":"تمرير الصفحة"}
+- scroll_to_text: {"type":"scroll_to_text","text":"النص المطلوب","direction":"down","label":"التمرير للبحث عن عنصر"}
 - press_back: {"type":"press_back","label":"رجوع"}
 - open_url: {"type":"open_url","url":"https://...","label":"فتح الرابط في المتصفح"}
-- wait_ms: {"type":"wait_ms","ms":1000,"label":"انتظار"}
-- recheck: {"type":"recheck","label":"فحص الصفحة التالية"}
-
-قواعد إضافية:
-- لا تخترع node_id غير موجود في شجرة العناصر الحالية.
-- إذا كان الكلام مجرد دردشة أو استفسار أو نقاش للفكرة أو انتهت المهمة: لا تضع `<nasaq_actions>` أبداً.
+- save_memory: {"type":"save_memory","key":"اسم_المعلومة","text":"القيمة","label":"حفظ في الذاكرة المشتركة"}
+- save_secret: {"type":"save_secret","title":"الاسم","category":"account|api_key|subscription","site":"domain.com","email":"","username":"","password":"","token":"","url":"","label":"حفظ في خزنة الأسرار"}
+- wait_ms: {"type":"wait_ms","ms":1200,"label":"انتظار"}
+- recheck: {"type":"recheck","label":"فحص الصفحة التالية للمتابعة"}
 """.trimIndent()
 
     suspend fun verifyApiKey(
+        context: Context,
         apiKey: String,
         preferredModel: String
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
@@ -81,28 +95,31 @@ object ProGeminiClient {
             )
             put("generationConfig", JSONObject().put("maxOutputTokens", 24))
         }
-        val res = executeWithSmartModelFallback(cleanKey, preferredModel, payload)
-        if (res.first) {
-            true to "تم الاتصال بنجاح عبر النموذج ${res.third} ✓"
+        val res = callWithKeyAndModelFallback(context, cleanKey, preferredModel, payload, allowBackupKeys = false)
+        if (res.ok) {
+            true to "تم الاتصال بنجاح عبر النموذج ${res.usedModel} ✓"
         } else {
-            false to res.second
+            false to (res.errorMessage ?: "فشل فحص المفتاح")
         }
     }
 
     suspend fun sendTurn(
+        context: Context,
         apiKey: String,
         preferredModel: String,
+        session: ProAiSession,
         history: List<ProAiMessage>,
         userInstruction: String,
         screen: ScreenCaptureResult,
         isContinuationStep: Boolean = false
     ): ProGeminiResponse = withContext(Dispatchers.IO) {
-        val cleanKey = apiKey.trim()
+        val cleanKey = apiKey.trim().ifBlank { ProAiStorage.getApiKey(context) }
         if (cleanKey.isBlank()) {
             return@withContext ProGeminiResponse(
                 ok = false,
                 replyText = "",
-                errorMessage = "يرجى إضافة مفتاح Gemini API داخل تبويب «الذكي Pro» أولاً."
+                errorMessage = "لا يوجد مفتاح Gemini API نشط. أضف مفتاحاً الآن لمتابعة نفس المحادثة.",
+                needsKeyReplacement = true
             )
         }
 
@@ -114,7 +131,7 @@ object ProGeminiClient {
                     "[الشاشة أثناء الرسالة: ${msg.screenContextLabel}]\n"
                 } else ""
                 val execSuffix = if (msg.role == "assistant" && !msg.executionLog.isNullOrBlank()) {
-                    "\n[تم تنفيذ هذا الإجراء بموافقة المستخدم: ${msg.executionLog}]"
+                    "\n[نتيجة التنفيذ الفعلي على الشاشة: ${msg.executionLog}]"
                 } else ""
                 contents.put(
                     JSONObject().apply {
@@ -130,19 +147,37 @@ object ProGeminiClient {
             }
         }
 
-        val currentParts = JSONArray()
+        val vaultSummary = ProSecretsVault.formatVaultSummaryForAi(context, screen.formattedTree)
+        val workingMemoryBlock = if (session.workingMemory.isEmpty()) {
+            "الذاكرة المشتركة بين المواقع: فارغة حالياً."
+        } else {
+            buildString {
+                appendLine("=== الذاكرة المشتركة بين المواقع والنماذج (Working Memory) ===")
+                session.workingMemory.forEach { (k, v) ->
+                    appendLine("- $k: $v")
+                }
+            }
+        }
+
         val turnHeader = if (isContinuationStep) {
-            "الخطوة التالية على الشاشة بعد موافقة المستخدم السابقة (اقترح الخطوات التالية للموافقة أو أخبره بالنتيجة):"
+            "وضع المتابعة التلقائية (المستخدم ضغط بالفعل على منح الإذن والتنفيذ — أكمل الخطوات على الشاشة الحالية):"
         } else {
             "رسالة المستخدم الآن:"
         }
+
         val promptText = buildString {
             appendLine(turnHeader)
             appendLine(userInstruction)
             appendLine()
+            appendLine(workingMemoryBlock)
+            appendLine()
+            appendLine(vaultSummary)
+            appendLine()
             appendLine("=== محتوى الشاشة الحالية (Accessibility Tree) ===")
-            appendLine(screen.formattedTree.take(14_000))
+            appendLine(screen.formattedTree.take(18_000))
         }
+
+        val currentParts = JSONArray()
         currentParts.put(JSONObject().put("text", promptText))
 
         if (!screen.screenshotBase64.isNullOrBlank()) {
@@ -176,29 +211,75 @@ object ProGeminiClient {
             put(
                 "generationConfig",
                 JSONObject().apply {
-                    put("temperature", 0.3)
-                    put("maxOutputTokens", 1400)
+                    put("temperature", 0.25)
+                    put("maxOutputTokens", 1800)
                 }
             )
         }
 
-        val (ok, rawOrErr, usedModel) = executeWithSmartModelFallback(cleanKey, preferredModel, payload)
-        if (!ok) {
+        val apiResult = callWithKeyAndModelFallback(
+            context = context,
+            initialKey = cleanKey,
+            preferredModel = preferredModel,
+            payload = payload,
+            allowBackupKeys = true
+        )
+        if (!apiResult.ok) {
             return@withContext ProGeminiResponse(
                 ok = false,
                 replyText = "",
-                usedModel = usedModel,
-                errorMessage = rawOrErr
+                usedModel = apiResult.usedModel,
+                errorMessage = apiResult.errorMessage,
+                needsKeyReplacement = apiResult.needsKeyReplacement
             )
         }
-        parseModelText(rawOrErr, usedModel)
+        parseModelText(apiResult.replyText, apiResult.usedModel)
+    }
+
+    private data class InternalCallResult(
+        val ok: Boolean,
+        val replyText: String = "",
+        val usedModel: String = "",
+        val errorMessage: String? = null,
+        val needsKeyReplacement: Boolean = false
+    )
+
+    private fun callWithKeyAndModelFallback(
+        context: Context,
+        initialKey: String,
+        preferredModel: String,
+        payload: JSONObject,
+        allowBackupKeys: Boolean
+    ): InternalCallResult {
+        var currentKey = initialKey
+        val triedKeys = mutableSetOf<String>()
+        var lastResult = InternalCallResult(ok = false, errorMessage = "تعذر الاتصال بـ Gemini")
+
+        while (currentKey.isNotBlank() && triedKeys.add(currentKey)) {
+            val res = executeWithSmartModelFallback(currentKey, preferredModel, payload)
+            if (res.ok) return res
+            lastResult = res
+
+            val err = res.errorMessage.orEmpty()
+            val isQuotaOrAuth = isQuotaOrKeyError(err)
+            if (isQuotaOrAuth && allowBackupKeys) {
+                val nextSlot = ProSecretsVault.markGeminiKeyExhausted(context, currentKey, err)
+                if (nextSlot != null && nextSlot.apiKey !in triedKeys) {
+                    TempDiagnosticsInspector.log("PRO_GEMINI", "Auto-switched to backup Gemini API key (${nextSlot.label})")
+                    currentKey = nextSlot.apiKey
+                    continue
+                }
+            }
+            return res.copy(needsKeyReplacement = isQuotaOrAuth)
+        }
+        return lastResult.copy(needsKeyReplacement = isQuotaOrKeyError(lastResult.errorMessage.orEmpty()))
     }
 
     private fun executeWithSmartModelFallback(
         apiKey: String,
         preferredModel: String,
         payload: JSONObject
-    ): Triple<Boolean, String, String> {
+    ): InternalCallResult {
         val tried = mutableSetOf<String>()
         val queue = ArrayDeque(buildModelOrder(preferredModel))
         var lastErr = "تعذر الاتصال بـ Gemini"
@@ -210,23 +291,35 @@ object ProGeminiClient {
             if (!tried.add(model)) continue
             lastModel = model
 
-            val (ok, rawOrErr) = callGenerateContent(apiKey, model, payload)
-            if (ok) {
-                return Triple(true, rawOrErr, model)
+            // Up to 2 attempts on the same model for transient network/timeout resets
+            var attempt = 0
+            var pair: Pair<Boolean, String> = false to lastErr
+            while (attempt < 2) {
+                attempt++
+                pair = callGenerateContent(apiKey, model, payload)
+                if (pair.first) {
+                    return InternalCallResult(ok = true, replyText = pair.second, usedModel = model)
+                }
+                lastErr = pair.second
+                if (!isTransientNetworkError(lastErr)) break
+                Thread.sleep(650L)
             }
-            lastErr = rawOrErr
 
-            if (!shouldRetryAnotherModel(rawOrErr)) {
-                return Triple(false, rawOrErr, model)
+            if (isQuotaOrKeyError(lastErr)) {
+                // Quota may be per-model in some free tiers; try one fast fallback model before giving up on the key
+                if (tried.size < 2 && queue.isNotEmpty()) continue
+                return InternalCallResult(ok = false, usedModel = model, errorMessage = lastErr, needsKeyReplacement = true)
             }
 
-            // 1. Parse any replacement model explicitly recommended by Google's 404 message
-            val suggested = extractSuggestedModel(rawOrErr)
+            if (!shouldRetryAnotherModel(lastErr)) {
+                return InternalCallResult(ok = false, usedModel = model, errorMessage = lastErr)
+            }
+
+            val suggested = extractSuggestedModel(lastErr)
             if (suggested != null && suggested !in tried) {
                 queue.addFirst(suggested)
             }
 
-            // 2. Discover available models directly from /v1beta/models once if needed
             if (queue.isEmpty() && !discoveredAdded) {
                 discoveredAdded = true
                 discoverSupportedModels(apiKey).forEach { m ->
@@ -234,22 +327,63 @@ object ProGeminiClient {
                 }
             }
         }
-        return Triple(false, lastErr, lastModel)
+        return InternalCallResult(ok = false, usedModel = lastModel, errorMessage = lastErr)
+    }
+
+    private fun isQuotaOrKeyError(err: String): Boolean {
+        val lower = err.lowercase()
+        return lower.contains("(429)") ||
+            lower.contains("quota") ||
+            lower.contains("rate limit") ||
+            lower.contains("resource_exhausted") ||
+            lower.contains("exceeded your current quota") ||
+            lower.contains("(401)") ||
+            lower.contains("(403)") ||
+            lower.contains("api key not valid") ||
+            lower.contains("api_key_invalid")
+    }
+
+    private fun isTransientNetworkError(err: String): Boolean {
+        val lower = err.lowercase()
+        return lower.contains("timeout") ||
+            lower.contains("unexpected end of stream") ||
+            lower.contains("connection reset") ||
+            lower.contains("broken pipe") ||
+            lower.contains("eof") ||
+            lower.contains("تعذر الاتصال") ||
+            lower.contains("(503)") ||
+            lower.contains("(500)") ||
+            lower.contains("high demand") ||
+            lower.contains("unavailable")
+    }
+
+    private fun shouldRetryAnotherModel(err: String): Boolean {
+        val lower = err.lowercase()
+        return lower.contains("404") ||
+            lower.contains("503") ||
+            lower.contains("500") ||
+            lower.contains("high demand") ||
+            lower.contains("overloaded") ||
+            lower.contains("not found") ||
+            lower.contains("not supported") ||
+            lower.contains("deprecated") ||
+            lower.contains("no longer available") ||
+            isTransientNetworkError(err)
     }
 
     private fun extractSuggestedModel(err: String): String? {
-        val match = Regex("models/([a-zA-Z0-9._-]+)").findAll(err)
+        return Regex("models/([a-zA-Z0-9._-]+)").findAll(err)
             .map { it.groupValues[1] }
             .lastOrNull { !it.contains("gemini-2.5") && !it.contains("gemini-1.5") && !it.contains("gemini-2.0") }
-        return match
     }
 
     private fun discoverSupportedModels(apiKey: String): List<String> {
         return runCatching {
             val conn = (URL("https://generativelanguage.googleapis.com/v1beta/models").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 15_000
+                connectTimeout = 12_000
+                readTimeout = 18_000
+                setRequestProperty("Connection", "close")
                 setRequestProperty("x-goog-api-key", apiKey)
             }
             val code = conn.responseCode
@@ -282,22 +416,12 @@ object ProGeminiClient {
 
     private fun buildModelOrder(preferred: String): List<String> {
         val cleanPref = preferred.trim().ifBlank { ProAiStorage.DEFAULT_MODEL }
-        val base = listOf(
+        return listOf(
             cleanPref,
             "gemini-3.5-flash-lite",
             "gemini-3.8-flash",
             "gemini-4-hydrogen"
-        )
-        return base.distinct()
-    }
-
-    private fun shouldRetryAnotherModel(err: String): Boolean {
-        val lower = err.lowercase()
-        return lower.contains("404") ||
-            lower.contains("not found") ||
-            lower.contains("not supported") ||
-            lower.contains("deprecated") ||
-            lower.contains("no longer available")
+        ).distinct()
     }
 
     private fun callGenerateContent(
@@ -309,10 +433,12 @@ object ProGeminiClient {
             val endpoint = "$BASE_URL/$model:generateContent"
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 20_000
-                readTimeout = 45_000
+                connectTimeout = 25_000
+                readTimeout = 60_000
                 doOutput = true
+                useCaches = false
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Connection", "close")
                 setRequestProperty("x-goog-api-key", apiKey)
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -386,15 +512,25 @@ object ProGeminiClient {
                     actions.add(
                         ProAiAction(
                             type = type,
-                            nodeId = if (obj.has("node_id")) obj.optInt("node_id") else null,
-                            x = if (obj.has("x")) obj.optDouble("x").toFloat() else null,
-                            y = if (obj.has("y")) obj.optDouble("y").toFloat() else null,
-                            text = if (obj.has("text")) obj.optString("text") else null,
+                            nodeId = if (obj.has("node_id") && !obj.isNull("node_id")) obj.optInt("node_id") else null,
+                            x = if (obj.has("x") && !obj.isNull("x")) obj.optDouble("x").toFloat() else null,
+                            y = if (obj.has("y") && !obj.isNull("y")) obj.optDouble("y").toFloat() else null,
+                            text = if (obj.has("text") && !obj.isNull("text")) obj.optString("text") else null,
                             submit = obj.optBoolean("submit", false),
                             direction = obj.optString("direction", "").takeIf { it.isNotBlank() },
                             url = obj.optString("url", "").takeIf { it.isNotBlank() },
-                            ms = if (obj.has("ms")) obj.optLong("ms") else null,
-                            label = obj.optString("label", type)
+                            ms = if (obj.has("ms") && !obj.isNull("ms")) obj.optLong("ms") else null,
+                            label = obj.optString("label", type),
+                            secretId = obj.optString("secret_id", "").takeIf { it.isNotBlank() },
+                            field = obj.optString("field", "").takeIf { it.isNotBlank() },
+                            memoryKey = obj.optString("key", "").takeIf { it.isNotBlank() },
+                            secretTitle = obj.optString("title", "").takeIf { it.isNotBlank() },
+                            secretCategory = obj.optString("category", "").takeIf { it.isNotBlank() },
+                            secretSite = obj.optString("site", "").takeIf { it.isNotBlank() },
+                            secretEmail = obj.optString("email", "").takeIf { it.isNotBlank() },
+                            secretUsername = obj.optString("username", "").takeIf { it.isNotBlank() },
+                            secretPassword = obj.optString("password", "").takeIf { it.isNotBlank() },
+                            secretToken = obj.optString("token", "").takeIf { it.isNotBlank() }
                         )
                     )
                 }
@@ -404,7 +540,7 @@ object ProGeminiClient {
         }
 
         val cleanText = raw.replace(regex, "").trim().ifBlank {
-            if (actions.isNotEmpty()) "أعددت ${actions.size} خطوة مقترحة — اضغط «منح الإذن والتنفيذ» بالأسفل إذا كنت موافقاً." else ""
+            if (actions.isNotEmpty()) "أعددت ${actions.size} خطوة مقترحة — اضغط «منح الإذن والتنفيذ» بالأسفل للمتابعة." else ""
         }
 
         return ProGeminiResponse(
