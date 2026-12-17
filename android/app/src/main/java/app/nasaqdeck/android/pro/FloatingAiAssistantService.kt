@@ -858,7 +858,7 @@ class FloatingAiAssistantService : Service() {
             setHintTextColor(Color.parseColor("#64748B"))
             setTextColor(Color.WHITE)
             textSize = 11.5f
-            singleLine = true
+            setSingleLine(true)
             setPadding(dp(8), dp(6), dp(8), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#FF090F1A"))
