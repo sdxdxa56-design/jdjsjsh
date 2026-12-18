@@ -147,6 +147,8 @@ jobs:
             assembleFullDebug assembleFullRelease \
             assembleProRelease \
             assembleAdminRelease \
+            --no-daemon --stacktrace
+          gradle --project-dir android \
             assembleTimerRelease assemblePdfRelease assembleScannerRelease assembleTasksRelease assembleMikrotikRelease \
             --no-daemon --stacktrace
 
