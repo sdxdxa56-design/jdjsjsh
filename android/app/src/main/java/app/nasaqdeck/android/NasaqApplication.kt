@@ -73,8 +73,33 @@ class NasaqApplication : MultiDexApplication() {
                 description = "الدائرة العائمة لقراءة الشاشة والتحكم الذكي عبر Gemini"
             }
 
+            val browserStatusChannel = NotificationChannel(
+                CHANNEL_BROWSER_AGENT_STATUS,
+                "تشغيل المتصفح الذكي بالخلفية",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "إشعار دائم يظهر أثناء عمل الذكاء داخل المتصفح المدمج بالخلفية"
+            }
+
+            val browserAlertChannel = NotificationChannel(
+                CHANNEL_BROWSER_AGENT_ALERTS,
+                "تنبيهات اكتمال مهام المتصفح الذكي",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "إشعار صوتي فور انتهاء المهمة أو عند الحاجة لتدخل المستخدم (مثل CAPTCHA أو رمز تحقق)"
+                enableVibration(true)
+            }
+
             nm.createNotificationChannels(
-                listOf(alarmChannel, timerChannel, screenshotChannel, announcementsChannel, aiAssistantChannel)
+                listOf(
+                    alarmChannel,
+                    timerChannel,
+                    screenshotChannel,
+                    announcementsChannel,
+                    aiAssistantChannel,
+                    browserStatusChannel,
+                    browserAlertChannel
+                )
             )
         }
     }
@@ -85,5 +110,7 @@ class NasaqApplication : MultiDexApplication() {
         const val CHANNEL_SCREENSHOT_TAG = "nasaq_screenshot_tag_v1"
         const val CHANNEL_ANNOUNCEMENTS = "nasaq_announcements_v1"
         const val CHANNEL_AI_ASSISTANT = "nasaq_ai_assistant_v1"
+        const val CHANNEL_BROWSER_AGENT_STATUS = "nasaq_browser_agent_status_v1"
+        const val CHANNEL_BROWSER_AGENT_ALERTS = "nasaq_browser_agent_alerts_v1"
     }
 }

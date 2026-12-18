@@ -43,7 +43,7 @@ import app.nasaqdeck.android.ui.theme.*
 import kotlinx.coroutines.launch
 
 @Composable
-fun ProAiAssistantScreen() {
+fun ProAiAssistantScreen(onOpenAiBrowser: () -> Unit = {}) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -236,6 +236,42 @@ fun ProAiAssistantScreen() {
                                 color = Color(0xFFCBD5E1),
                                 lineHeight = 18.sp
                             )
+                        }
+                    }
+                }
+
+                // Built-in Autonomous Multi-Tab AI Browser (runs in background!)
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF0D233D)),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Language, null, tint = Color(0xFF38BDF8))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "المتصفح الذكي المتكامل (يعمل حتى عند إغلاق التطبيق)",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = Color.White
+                                )
+                            }
+                            Text(
+                                "متصفح متعدد التبويبات مثل Chrome يتحكم فيه Gemini مباشرة (AI Studio، GitHub، Render وأي موقع) مع ربط الأسرار والهوية الافتراضية وإشعار فوري فور الانتهاء أو عند طلب تحقق بشري، ومراقب أداء قابل للنسخ.",
+                                fontSize = 11.5.sp,
+                                color = Color(0xFFCBD5E1),
+                                lineHeight = 17.sp
+                            )
+                            Button(
+                                onClick = onOpenAiBrowser,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
+                            ) {
+                                Icon(Icons.Default.OpenInBrowser, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("فتح المتصفح الذكي المتكامل", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }

@@ -1,0 +1,416 @@
+package app.nasaqdeck.android.pro.browser
+
+import org.json.JSONObject
+
+/**
+ * Injected JavaScript DOM agent for the built-in Pro AI Browser.
+ * Operates directly on the live DOM inside WebView (React/Vue/Angular compatible),
+ * collects console errors, detects CAPTCHA/2FA, and safely hooks login/signup submissions
+ * into ProSecretsVault.
+ */
+object ProBrowserDomScript {
+
+    val INSTALL_HOOKS_JS = """
+        (function() {
+            if (window.__nasaqHooksInstalled) return;
+            window.__nasaqHooksInstalled = true;
+            window.__nasaqErrors = window.__nasaqErrors || [];
+
+            function pushErr(msg) {
+                try {
+                    var s = String(msg || '').slice(0, 220);
+                    if (!s) return;
+                    window.__nasaqErrors.push(s);
+                    if (window.__nasaqErrors.length > 25) window.__nasaqErrors.shift();
+                } catch (_) {}
+            }
+
+            window.addEventListener('error', function(e) {
+                pushErr('ERR: ' + (e.message || 'script error'));
+            });
+            window.addEventListener('unhandledrejection', function(e) {
+                pushErr('PROMISE: ' + (e.reason && e.reason.message ? e.reason.message : String(e.reason || 'rejected')));
+            });
+
+            var origErr = console.error;
+            console.error = function() {
+                try {
+                    var args = Array.prototype.slice.call(arguments).map(function(a) {
+                        if (typeof a === 'object' && a !== null) {
+                            try { return JSON.stringify(a).slice(0, 120); } catch (_) { return String(a); }
+                        }
+                        return String(a);
+                    }).join(' ');
+                    pushErr(args);
+                } catch (_) {}
+                return origErr.apply(console, arguments);
+            };
+
+            function detectAndSendFormSecrets(root) {
+                try {
+                    if (!window.NasaqVaultBridge || !window.NasaqVaultBridge.onFormSecret) return;
+                    var scope = root || document;
+                    var inputs = scope.querySelectorAll('input');
+                    var email = '', username = '', password = '', token = '';
+                    var tokRegex = /(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{24,}|AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9_-]{20,}|AQ\.[A-Za-z0-9_-]{20,})/;
+                    for (var i = 0; i < inputs.length; i++) {
+                        var el = inputs[i];
+                        var v = (el.value || '').trim();
+                        if (!v) continue;
+                        var t = (el.type || '').toLowerCase();
+                        var meta = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('autocomplete') || '')).toLowerCase();
+                        if (tokRegex.test(v)) {
+                            token = v.match(tokRegex)[0];
+                        }
+                        if (t === 'password' && v.length >= 3) {
+                            password = v;
+                        } else if ((t === 'email' || meta.indexOf('email') !== -1 || (v.indexOf('@') > 0 && v.indexOf('.') > 0 && v.indexOf(' ') === -1)) && !email) {
+                            email = v;
+                        } else if ((meta.indexOf('user') !== -1 || meta.indexOf('login') !== -1 || meta.indexOf('account') !== -1) && !username && v.length >= 2) {
+                            username = v;
+                        }
+                    }
+                    if (password || token || (email && username)) {
+                        window.NasaqVaultBridge.onFormSecret(JSON.stringify({
+                            url: location.href,
+                            host: location.hostname,
+                            title: document.title || location.hostname,
+                            email: email,
+                            username: username,
+                            password: password,
+                            token: token
+                        }));
+                    }
+                } catch (_) {}
+            }
+
+            document.addEventListener('submit', function(e) {
+                detectAndSendFormSecrets(e.target || document);
+            }, true);
+
+            document.addEventListener('click', function(e) {
+                try {
+                    var btn = e.target && e.target.closest ? e.target.closest('button,input[type=submit],a[role=button]') : null;
+                    if (!btn) return;
+                    var lbl = ((btn.innerText || btn.value || btn.getAttribute('aria-label') || '') + '').toLowerCase();
+                    if (/sign\s?in|log\s?in|sign\s?up|register|create\s?account|continue|next|submit|دخول|تسجيل|إنشاء|متابعة/.test(lbl)) {
+                        detectAndSendFormSecrets(btn.form || document);
+                    }
+                } catch (_) {}
+            }, true);
+        })();
+    """.trimIndent()
+
+    val SCAN_DOM_JS = """
+        (function() {
+            try {
+                function isVisible(el) {
+                    if (!el || !el.getBoundingClientRect) return false;
+                    var st = window.getComputedStyle(el);
+                    if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) return false;
+                    var r = el.getBoundingClientRect();
+                    return r.width > 4 && r.height > 4 && r.bottom > -20 && r.top < (window.innerHeight + 600);
+                }
+
+                function findNearLabel(el) {
+                    var lbl = '';
+                    try {
+                        if (el.id) {
+                            var f = document.querySelector('label[for="' + el.id.replace(/"/g, '\\"') + '"]');
+                            if (f && f.innerText) return f.innerText.trim().slice(0, 60);
+                        }
+                        var pl = el.closest('label');
+                        if (pl && pl.innerText) return pl.innerText.trim().slice(0, 60);
+                        var aria = el.getAttribute('aria-label') || el.getAttribute('aria-labelledby');
+                        if (aria) {
+                            var ref = document.getElementById(aria);
+                            return (ref ? ref.innerText : aria).trim().slice(0, 60);
+                        }
+                        var prev = el.previousElementSibling;
+                        if (prev && prev.innerText && prev.innerText.trim().length <= 45) {
+                            return prev.innerText.trim().slice(0, 60);
+                        }
+                        var parent = el.parentElement;
+                        if (parent && parent.previousElementSibling) {
+                            var pt = (parent.previousElementSibling.innerText || '').trim();
+                            if (pt && pt.length <= 50) return pt;
+                        }
+                    } catch (_) {}
+                    return lbl;
+                }
+
+                // Clear old temporary ids on detached nodes isn't necessary; reassign sequentially
+                var selectors = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="checkbox"],[role="option"],[contenteditable="true"],[data-testid]';
+                var rawEls = document.querySelectorAll(selectors);
+                var items = [];
+                var seen = new Set();
+                var nextId = 1;
+                var vw = Math.max(window.innerWidth || 1, 1);
+                var vh = Math.max(window.innerHeight || 1, 1);
+
+                for (var i = 0; i < rawEls.length && items.length < 155; i++) {
+                    var el = rawEls[i];
+                    if (seen.has(el)) continue;
+                    var tag = (el.tagName || '').toLowerCase();
+                    if (tag === 'input' && (el.type || '').toLowerCase() === 'hidden') continue;
+                    if (!isVisible(el)) continue;
+                    seen.add(el);
+
+                    var r = el.getBoundingClientRect();
+                    el.setAttribute('data-nasaq-id', String(nextId));
+                    var type = (el.getAttribute('type') || '').toLowerCase();
+                    var isPass = (tag === 'input' && type === 'password');
+                    var isEditable = tag === 'input' || tag === 'textarea' || tag === 'select' || el.getAttribute('contenteditable') === 'true';
+                    var val = '';
+                    if (isPass) {
+                        val = el.value ? '[PASSWORD_SET len=' + el.value.length + ']' : '';
+                    } else if (tag === 'input' || tag === 'textarea') {
+                        val = (el.value || '').trim().slice(0, 70);
+                    } else if (tag === 'select') {
+                        val = (el.options && el.selectedIndex >= 0 && el.options[el.selectedIndex])
+                            ? (el.options[el.selectedIndex].text || el.value || '').slice(0, 50)
+                            : '';
+                    }
+                    var txt = ((el.innerText || el.textContent || '') + '').replace(/\s+/g, ' ').trim().slice(0, 75);
+                    if (isEditable && tag !== 'select' && el.tagName.toLowerCase() !== 'button') {
+                        txt = '';
+                    }
+                    var nearLbl = findNearLabel(el);
+                    var opts = undefined;
+                    if (tag === 'select' && el.options) {
+                        opts = [];
+                        for (var o = 0; o < Math.min(el.options.length, 12); o++) {
+                            opts.push((el.options[o].text || el.options[o].value || '').trim().slice(0, 32));
+                        }
+                    }
+
+                    var obj = {
+                        id: nextId,
+                        tag: tag,
+                        type: type,
+                        editable: isEditable,
+                        disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true',
+                        checked: !!el.checked,
+                        text: txt,
+                        hint: (el.getAttribute('placeholder') || '').slice(0, 45),
+                        aria: (el.getAttribute('aria-label') || '').slice(0, 45),
+                        name: (el.getAttribute('name') || el.id || '').slice(0, 32),
+                        nearLabel: nearLbl,
+                        val: val,
+                        x: Math.round(((r.left + r.width / 2) / vw) * 100) / 100,
+                        y: Math.round(((r.top + r.height / 2) / vh) * 100) / 100,
+                        inView: (r.top >= 0 && r.bottom <= vh)
+                    };
+                    if (tag === 'a' && el.getAttribute('href')) {
+                        obj.href = (el.getAttribute('href') || '').slice(0, 90);
+                    }
+                    if (opts) obj.opts = opts;
+                    items.push(obj);
+                    nextId++;
+                }
+
+                var bodyText = ((document.body && document.body.innerText) || '').replace(/\n{3,}/g, '\n\n').replace(/[ \t]+/g, ' ').trim();
+                var lowerBody = bodyText.toLowerCase();
+                var hasCaptcha = !!(
+                    document.querySelector('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare"],.cf-turnstile,.g-recaptcha,.h-captcha') ||
+                    /verify you are human|i am not a robot|security check|captcha|أثبت أنك لست روبوت|التحقق الأمني/.test(lowerBody)
+                );
+                var hasOtp = !!(
+                    document.querySelector('input[autocomplete="one-time-code"],input[name*="otp" i],input[name*="totp" i],input[name*="2fa" i]') ||
+                    /two-factor|verification code|enter the code|6-digit code|رمز التحقق|المصادقة الثنائية|كود التحقق/.test(lowerBody)
+                );
+
+                // Lightweight DOM state hash
+                var rawHash = (location.href || '') + '|' + (document.title || '') + '|' + items.length + '|' + Math.round(window.scrollY || 0) + '|' + bodyText.slice(0, 260);
+                var hash = 0;
+                for (var h = 0; h < rawHash.length; h++) {
+                    hash = ((hash << 5) - hash) + rawHash.charCodeAt(h);
+                    hash |= 0;
+                }
+
+                return JSON.stringify({
+                    url: location.href || '',
+                    title: (document.title || '').slice(0, 120),
+                    readyState: document.readyState || '',
+                    scrollY: Math.round(window.scrollY || 0),
+                    scrollHeight: Math.round(Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0)),
+                    innerHeight: Math.round(vh),
+                    hash: (hash >>> 0).toString(16),
+                    hasCaptcha: hasCaptcha,
+                    hasOtp: hasOtp,
+                    consoleErrors: (window.__nasaqErrors || []).slice(-8),
+                    visibleText: bodyText.slice(0, 3200),
+                    elements: items
+                });
+            } catch (e) {
+                return JSON.stringify({
+                    url: location.href || '',
+                    title: document.title || '',
+                    error: String(e),
+                    elements: [],
+                    visibleText: ''
+                });
+            }
+        })();
+    """.trimIndent()
+
+    fun clickElementJs(elId: Int): String = """
+        (function() {
+            var el = document.querySelector('[data-nasaq-id="$elId"]');
+            if (!el) return JSON.stringify({ ok: false, reason: 'ELEMENT_NOT_FOUND', method: 'DOM_QUERY' });
+            if (el.disabled || el.getAttribute('aria-disabled') === 'true') {
+                return JSON.stringify({ ok: false, reason: 'ELEMENT_DISABLED', method: 'CHECK' });
+            }
+            try { el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' }); } catch (_) {}
+            var label = ((el.innerText || el.value || el.getAttribute('aria-label') || '') + '').trim().slice(0, 60);
+            try {
+                var r = el.getBoundingClientRect();
+                var cx = r.left + r.width / 2;
+                var cy = r.top + r.height / 2;
+                ['pointerdown','mousedown','pointerup','mouseup'].forEach(function(evName) {
+                    var Ev = evName.indexOf('pointer') === 0 && window.PointerEvent ? PointerEvent : MouseEvent;
+                    el.dispatchEvent(new Ev(evName, { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy }));
+                });
+                el.click();
+                return JSON.stringify({ ok: true, reason: 'OK', method: 'JS_CLICK', tag: el.tagName, label: label, x: Math.round(cx), y: Math.round(cy) });
+            } catch (e) {
+                return JSON.stringify({ ok: false, reason: 'CLICK_ERROR', method: 'JS_CLICK', details: String(e) });
+            }
+        })();
+    """.trimIndent()
+
+    fun fillElementJs(elId: Int, rawValue: String, submit: Boolean): String {
+        val quoted = JSONObject.quote(rawValue)
+        return """
+        (function() {
+            var el = document.querySelector('[data-nasaq-id="$elId"]');
+            if (!el) return JSON.stringify({ ok: false, reason: 'ELEMENT_NOT_FOUND', method: 'DOM_QUERY' });
+            var val = $quoted;
+            var tag = (el.tagName || '').toLowerCase();
+            var isCE = el.getAttribute('contenteditable') === 'true' || el.isContentEditable;
+            var before = '';
+            try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+            try { el.focus(); } catch (_) {}
+
+            try {
+                if (isCE && tag !== 'input' && tag !== 'textarea') {
+                    before = (el.innerText || '').slice(0, 60);
+                    el.innerHTML = '';
+                    var okCmd = false;
+                    try { okCmd = document.execCommand('insertText', false, val); } catch (_) {}
+                    if (!okCmd) el.textContent = val;
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                    var afterCE = (el.innerText || '').trim();
+                    var verifiedCE = afterCE.indexOf(val.trim().slice(0, 12)) !== -1 || (val === '' && afterCE === '');
+                    if ($submit) {
+                        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                        el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                    }
+                    return JSON.stringify({ ok: verifiedCE, reason: verifiedCE ? 'OK' : 'VALUE_MISMATCH', method: 'CONTENTEDITABLE_SET', before: before, after: afterCE.slice(0, 70) });
+                }
+
+                if (tag !== 'input' && tag !== 'textarea') {
+                    return JSON.stringify({ ok: false, reason: 'NON_EDITABLE_TARGET', method: 'CHECK', details: tag });
+                }
+
+                before = (el.value || '').slice(0, 60);
+                var proto = tag === 'textarea' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+                var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+                if (desc && desc.set) {
+                    desc.set.call(el, val);
+                } else {
+                    el.value = val;
+                }
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                var afterVal = el.value || '';
+                var ok = (afterVal === val) || (val.length > 0 && afterVal.indexOf(val.slice(0, 12)) !== -1);
+                if ($submit) {
+                    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                    el.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                    el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                    if (el.form && el.form.requestSubmit) {
+                        try { el.form.requestSubmit(); } catch (_) { try { el.form.submit(); } catch (_) {} }
+                    }
+                }
+                return JSON.stringify({ ok: ok, reason: ok ? 'OK' : 'VALUE_MISMATCH', method: 'NATIVE_SETTER', before: before, after: afterVal.slice(0, 70) });
+            } catch (e) {
+                return JSON.stringify({ ok: false, reason: 'FILL_ERROR', method: 'NATIVE_SETTER', details: String(e) });
+            }
+        })();
+        """.trimIndent()
+    }
+
+    fun selectOptionJs(elId: Int, optionTextOrVal: String): String {
+        val quoted = JSONObject.quote(optionTextOrVal)
+        return """
+        (function() {
+            var el = document.querySelector('[data-nasaq-id="$elId"]');
+            if (!el || (el.tagName || '').toLowerCase() !== 'select') {
+                return JSON.stringify({ ok: false, reason: 'NOT_A_SELECT', method: 'CHECK' });
+            }
+            var target = ($quoted || '').toLowerCase().trim();
+            var matched = -1;
+            for (var i = 0; i < el.options.length; i++) {
+                var opt = el.options[i];
+                if ((opt.value || '').toLowerCase() === target || (opt.text || '').toLowerCase().trim() === target) {
+                    matched = i; break;
+                }
+            }
+            if (matched < 0) {
+                for (var j = 0; j < el.options.length; j++) {
+                    var o2 = el.options[j];
+                    if ((o2.text || '').toLowerCase().indexOf(target) !== -1 || (o2.value || '').toLowerCase().indexOf(target) !== -1) {
+                        matched = j; break;
+                    }
+                }
+            }
+            if (matched < 0) return JSON.stringify({ ok: false, reason: 'OPTION_NOT_FOUND', method: 'SELECT' });
+            el.selectedIndex = matched;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            return JSON.stringify({ ok: true, reason: 'OK', method: 'SELECT_OPTION', after: (el.options[matched].text || el.value || '').slice(0, 60) });
+        })();
+        """.trimIndent()
+    }
+
+    fun scrollJs(direction: String): String {
+        val dir = direction.lowercase().trim()
+        val deltaExpr = when (dir) {
+            "up" -> "-Math.max(window.innerHeight * 0.78, 360)"
+            "top" -> "-(window.scrollY || 0)"
+            "bottom" -> "Math.max(document.body.scrollHeight || 0, document.documentElement.scrollHeight || 0)"
+            else -> "Math.max(window.innerHeight * 0.78, 360)"
+        }
+        return """
+        (function() {
+            var beforeY = Math.round(window.scrollY || 0);
+            window.scrollBy({ top: $deltaExpr, behavior: 'instant' });
+            var afterY = Math.round(window.scrollY || 0);
+            var changed = Math.abs(afterY - beforeY) > 12;
+            return JSON.stringify({
+                ok: true,
+                reason: changed ? 'OK' : 'SCREEN_UNCHANGED',
+                method: 'WINDOW_SCROLL',
+                before: String(beforeY),
+                after: String(afterY),
+                changed: changed
+            });
+        })();
+        """.trimIndent()
+    }
+
+    val PRESS_ENTER_JS = """
+        (function() {
+            var el = document.activeElement || document.body;
+            ['keydown','keypress','keyup'].forEach(function(type) {
+                el.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+            });
+            if (el && el.form && el.form.requestSubmit) {
+                try { el.form.requestSubmit(); } catch (_) {}
+            }
+            return JSON.stringify({ ok: true, reason: 'OK', method: 'DISPATCH_ENTER', label: (el && el.tagName) || 'BODY' });
+        })();
+    """.trimIndent()
+}

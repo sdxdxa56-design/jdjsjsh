@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -136,11 +137,19 @@ class MainActivity : ComponentActivity() {
                                         if (!isStandaloneFlavor) {
                                             if (BuildConfig.IS_PRO_EDITION) {
                                                 TextButton(
+                                                    onClick = { selectedTab = 10 },
+                                                    contentPadding = PaddingValues(horizontal = 5.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Language, null, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(2.dp))
+                                                    Text("المتصفح", color = Color(0xFF38BDF8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                                TextButton(
                                                     onClick = { selectedTab = 9 },
-                                                    contentPadding = PaddingValues(horizontal = 6.dp)
+                                                    contentPadding = PaddingValues(horizontal = 5.dp)
                                                 ) {
                                                     Icon(Icons.Default.AutoAwesome, null, tint = NasaqGold, modifier = Modifier.size(16.dp))
-                                                    Spacer(Modifier.width(3.dp))
+                                                    Spacer(Modifier.width(2.dp))
                                                     Text("الذكي", color = NasaqGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                                 }
                                             }
@@ -248,7 +257,10 @@ class MainActivity : ComponentActivity() {
                                     )
                                     7 -> StandaloneTimerScreen()
                                     8 -> if (isAdminFlavor) AdminControlScreen() else MediaGalleryScreen()
-                                    9 -> if (BuildConfig.IS_PRO_EDITION) ProAiAssistantScreen() else MediaGalleryScreen()
+                                    9 -> if (BuildConfig.IS_PRO_EDITION) {
+                                        ProAiAssistantScreen(onOpenAiBrowser = { selectedTab = 10 })
+                                    } else MediaGalleryScreen()
+                                    10 -> if (BuildConfig.IS_PRO_EDITION) ProAiBrowserScreen() else MediaGalleryScreen()
                                 }
                             }
 
@@ -297,6 +309,7 @@ private fun mapModuleKeyToTab(key: String): Int {
         "timer" -> 7
         "admin" -> 8
         "pro_ai" -> 9
+        "pro_browser" -> 10
         else -> 0
     }
 }

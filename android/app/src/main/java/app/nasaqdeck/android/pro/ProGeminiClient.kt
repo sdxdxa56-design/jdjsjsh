@@ -2,6 +2,10 @@ package app.nasaqdeck.android.pro
 
 import android.content.Context
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+import app.nasaqdeck.android.pro.browser.BrowserAction
+import app.nasaqdeck.android.pro.browser.BrowserChatEntry
+import app.nasaqdeck.android.pro.browser.BrowserDomSnapshot
+import app.nasaqdeck.android.pro.browser.ProBrowserManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -15,6 +19,15 @@ data class ProGeminiResponse(
     val replyText: String,
     val actions: List<ProAiAction> = emptyList(),
     val wantsContinueAfter: Boolean = false,
+    val usedModel: String = "",
+    val errorMessage: String? = null,
+    val needsKeyReplacement: Boolean = false
+)
+
+data class ProBrowserGeminiResponse(
+    val ok: Boolean,
+    val replyText: String,
+    val actions: List<BrowserAction> = emptyList(),
     val usedModel: String = "",
     val errorMessage: String? = null,
     val needsKeyReplacement: Boolean = false
@@ -236,6 +249,205 @@ object ProGeminiClient {
             )
         }
         parseModelText(apiResult.replyText, apiResult.usedModel)
+    }
+
+    private const val BROWSER_AGENT_SYSTEM_PROMPT = """
+أنت «وكيل متصفح نَسَق دِك Pro الذكي» — متصفح ذاتي التشغيل يتحكم بالكامل داخل متصفح متعدد التبويبات مثل Google Chrome عبر DOM و JavaScript مباشرة، ويعمل حتى في الخلفية عند إغلاق التطبيق.
+
+مهامك وقدراتك:
+1. العمل على **جميع المواقع بدون استثناء** (مثل aistudio.google.com، github.com، dashboard.render.com، google.com، إلخ) والتنقل من صفحة إلى صفحة ومن تبويب إلى تبويب لإكمال المشاريع من البداية حتى النهاية.
+2. إذا احتاج مشروع مثلاً بناءه في AI Studio ثم مستودع في GitHub ثم نشره على Render، افتح التبويبات المناسبة (`open_tab` / `switch_tab`) واستخدم `save_memory` لحفظ الروابط أو القيم المهمة ومشاركتها بين التبويبات!
+3. **الأسرار وإنشاء الحسابات وتسجيل الدخول:**
+   - إذا طلب أي موقع تسجيل دخول أو إنشاء حساب، استخدم `fill_secret` مع `secret_id` و `field` (`"email"` أو `"username"` أو `"password"` أو `"token"`) — وإذا لم يوجد حساب خاص بالموقع فاستخدم **الهوية الافتراضية** المذكورة في قسم الخزنة لإنشاء الحساب أو تسجيل الدخول!
+   - لا تطبع كلمات السر أبداً في ردك النصي.
+   - إذا أنشأت أو رأيت مفتاح API/توكن مهم، احفظه بـ `save_secret` أو `save_memory`.
+4. **الدقة والتحقق:**
+   - اعتمد دائماً على `el_id` (رقم `#id` الظاهر في قائمة `INTERACTIVE_ELEMENTS`) وتأكد من `near="..."` و `hint="..."` و `name="..."` و `[EDIT]` حتى لا تخلط بين الحقول (مثل KEY و VALUE).
+   - بعد الضغط على زر يفتح نموذجاً جديداً أو يحمّل صفحة، لا تخمّن أرقام عناصر جديدة — نفّذ الضغطة ثم توقف عن بقية الخطوة ليصلك DOM محدّث في الخطوة التالية.
+   - إذا واجهت CAPTCHA أو رمز تحقق ثنائي OTP أو تأكيد دفع مالي، استخدم `need_user_help` مع رسالة عربية واضحة.
+   - عند انتهاء المهمة بالكامل وتحقق النتيجة على الشاشة، أخرج `{"type":"done","text":"ملخص قصير للنتيجة","label":"اكتمال المهمة"}`.
+
+صيغة الإخراج (إلزامية):
+اشرح بالعربية باختصار شديد ما ستفعله الآن (سطر أو سطرين)، ثم أخرج الإجراءات داخل:
+<nasaq_browser_actions>
+[
+  {"type":"open_tab","url":"https://github.com","label":"فتح GitHub في تبويب جديد"},
+  {"type":"fill","el_id":12,"text":"my-app","submit":false,"label":"كتابة اسم المشروع"},
+  {"type":"fill_secret","el_id":15,"secret_id":"...","field":"password","submit":true,"label":"إدخال كلمة السر"}
+]
+</nasaq_browser_actions>
+
+أنواع الأوامر المسموحة فقط:
+- `navigate_url` (url, label)
+- `open_tab` (url, label)
+- `switch_tab` (tab_id, label)
+- `close_tab` (tab_id, label)
+- `click` (el_id, label)
+- `fill` (el_id, text, submit, label)
+- `fill_secret` (el_id, secret_id, field, submit, label)
+- `select_option` (el_id, text, label)
+- `scroll` (direction: "down"|"up"|"top"|"bottom", label)
+- `press_enter` (label)
+- `go_back` (label)
+- `reload` (label)
+- `wait_ms` (ms, label)
+- `save_memory` (memory_key, text, label)
+- `save_secret` (title, site, url, email, username, password, token, label)
+- `need_user_help` (text, label)
+- `done` (text, label)
+"""
+
+    suspend fun sendBrowserTurn(
+        context: Context,
+        apiKey: String,
+        preferredModel: String,
+        userGoalPrompt: String,
+        dom: BrowserDomSnapshot,
+        workingMemory: Map<String, String>,
+        recentChat: List<BrowserChatEntry>
+    ): ProBrowserGeminiResponse = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) {
+            return@withContext ProBrowserGeminiResponse(
+                ok = false,
+                replyText = "",
+                errorMessage = "مفتاح Gemini API غير موجود.",
+                needsKeyReplacement = true
+            )
+        }
+
+        val memBlock = if (workingMemory.isEmpty()) {
+            "ذاكرة العمل المشتركة بين التبويبات: (فارغة)"
+        } else {
+            "ذاكرة العمل المشتركة بين التبويبات:\n" + workingMemory.entries.joinToString("\n") { (k, v) -> "- $k = $v" }
+        }
+        val vaultBlock = ProBrowserManager.formatVaultAndIdentityForBrowserAi(context, dom.url)
+        val chatBlock = recentChat.takeLast(6).joinToString("\n") { c ->
+            "${c.role}: ${c.text.take(180)}" + (c.executionLog?.let { " [LOG: ${it.take(120)}]" } ?: "")
+        }
+
+        val fullPrompt = buildString {
+            appendLine(userGoalPrompt)
+            appendLine()
+            appendLine(memBlock)
+            appendLine()
+            appendLine(vaultBlock)
+            if (chatBlock.isNotBlank()) {
+                appendLine()
+                appendLine("=== آخر خطوات المحادثة ===")
+                appendLine(chatBlock)
+            }
+            appendLine()
+            appendLine("=== حالة المتصفح والـ DOM الحالي ===")
+            appendLine(dom.formattedForAi.take(18_500))
+        }
+
+        val parts = JSONArray().put(JSONObject().put("text", fullPrompt))
+        if (!dom.screenshotBase64.isNullOrBlank()) {
+            parts.put(
+                JSONObject().put(
+                    "inline_data",
+                    JSONObject().apply {
+                        put("mime_type", "image/jpeg")
+                        put("data", dom.screenshotBase64)
+                    }
+                )
+            )
+        }
+
+        val payload = JSONObject().apply {
+            put(
+                "system_instruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", BROWSER_AGENT_SYSTEM_PROMPT)))
+            )
+            put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("temperature", 0.2)
+                    put("maxOutputTokens", 1600)
+                }
+            )
+        }
+
+        val apiResult = callWithKeyAndModelFallback(
+            context = context,
+            initialKey = cleanKey,
+            preferredModel = preferredModel,
+            payload = payload,
+            allowBackupKeys = true
+        )
+        if (!apiResult.ok) {
+            return@withContext ProBrowserGeminiResponse(
+                ok = false,
+                replyText = "",
+                usedModel = apiResult.usedModel,
+                errorMessage = apiResult.errorMessage,
+                needsKeyReplacement = apiResult.needsKeyReplacement
+            )
+        }
+        parseBrowserModelText(apiResult.replyText, apiResult.usedModel)
+    }
+
+    private fun parseBrowserModelText(raw: String, usedModel: String): ProBrowserGeminiResponse {
+        val tagRegex = Regex("<nasaq_browser_actions>([\\s\\S]*?)</nasaq_browser_actions>", RegexOption.IGNORE_CASE)
+        val fencedRegex = Regex("```(?:json)?\\s*(\\[[\\s\\S]*?])\\s*```", RegexOption.IGNORE_CASE)
+        var jsonSlice: String? = null
+        var cleanedReply = raw
+
+        val tagMatch = tagRegex.find(raw)
+        if (tagMatch != null) {
+            jsonSlice = tagMatch.groupValues[1].trim()
+            cleanedReply = raw.replace(tagMatch.value, "").trim()
+        } else {
+            val fMatch = fencedRegex.find(raw)
+            if (fMatch != null) {
+                jsonSlice = fMatch.groupValues[1].trim()
+                cleanedReply = raw.replace(fMatch.value, "").trim()
+            }
+        }
+
+        val actions = mutableListOf<BrowserAction>()
+        if (!jsonSlice.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(jsonSlice)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val type = o.optString("type", "").trim()
+                    if (type.isBlank()) continue
+                    actions.add(
+                        BrowserAction(
+                            type = type,
+                            elId = if (o.has("el_id") && !o.isNull("el_id")) o.optInt("el_id")
+                            else if (o.has("node_id") && !o.isNull("node_id")) o.optInt("node_id") else null,
+                            tabId = o.optString("tab_id", "").takeIf { it.isNotBlank() },
+                            url = o.optString("url", "").takeIf { it.isNotBlank() },
+                            text = if (o.has("text") && !o.isNull("text")) o.optString("text", "") else null,
+                            submit = o.optBoolean("submit", false),
+                            direction = o.optString("direction", "").takeIf { it.isNotBlank() },
+                            ms = if (o.has("ms") && !o.isNull("ms")) o.optLong("ms") else null,
+                            secretId = o.optString("secret_id", "").takeIf { it.isNotBlank() },
+                            field = o.optString("field", "").takeIf { it.isNotBlank() },
+                            memoryKey = o.optString("memory_key", "").takeIf { it.isNotBlank() },
+                            secretTitle = o.optString("title", "").takeIf { it.isNotBlank() },
+                            secretSite = o.optString("site", "").takeIf { it.isNotBlank() },
+                            secretEmail = o.optString("email", "").takeIf { it.isNotBlank() },
+                            secretUsername = o.optString("username", "").takeIf { it.isNotBlank() },
+                            secretPassword = o.optString("password", "").takeIf { it.isNotBlank() },
+                            secretToken = o.optString("token", "").takeIf { it.isNotBlank() },
+                            label = o.optString("label", type)
+                        )
+                    )
+                }
+            }
+        }
+
+        return ProBrowserGeminiResponse(
+            ok = true,
+            replyText = cleanedReply.ifBlank { if (actions.isNotEmpty()) "جاري تنفيذ الخطوة..." else "" },
+            actions = actions,
+            usedModel = usedModel
+        )
     }
 
     private data class InternalCallResult(
