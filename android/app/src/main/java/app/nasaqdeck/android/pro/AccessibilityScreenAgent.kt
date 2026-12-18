@@ -44,7 +44,11 @@ data class ScreenNodeSnapshot(
     val clickable: Boolean,
     val editable: Boolean,
     val scrollable: Boolean,
-    val checked: Boolean?
+    val checked: Boolean?,
+    val focused: Boolean = false,
+    val selected: Boolean = false,
+    val enabled: Boolean = true,
+    val nearLabel: String? = null
 ) {
     val centerX: Float get() = (left + right) / 2f
     val centerY: Float get() = (top + bottom) / 2f
@@ -60,6 +64,7 @@ data class ScreenCaptureResult(
     val screenWidth: Int,
     val screenHeight: Int,
     val accessibilityConnected: Boolean,
+    val screenHash: String = "",
     val error: String? = null
 )
 
@@ -96,6 +101,71 @@ object AccessibilityScreenAgent {
     )
 
     fun isServiceConnected(): Boolean = SleepLockAccessibilityService.instance != null
+
+    fun getNodeSnapshot(nodeId: Int): ScreenNodeSnapshot? = lastNodes[nodeId]
+
+    suspend fun quickScreenHash(context: Context): String {
+        val service = SleepLockAccessibilityService.instance ?: return ""
+        val (screenW, screenH) = getScreenSize(context)
+        return withContext(Dispatchers.Main) {
+            runCatching {
+                val roots = collectTargetRoots(context, service)
+                val temp = mutableListOf<ScreenNodeSnapshot>()
+                val seen = HashSet<String>()
+                var id = 1
+                for (root in roots) {
+                    traverseNode(root, screenW, screenH, temp, seen, { id++ }, maxNodes = 120)
+                }
+                computeScreenHash(temp)
+            }.getOrElse { "" }
+        }
+    }
+
+    private fun computeScreenHash(nodes: List<ScreenNodeSnapshot>): String {
+        val raw = buildString {
+            for (n in nodes.take(90)) {
+                append(n.left / 12).append(',').append(n.top / 12).append(':')
+                append(n.text?.take(18).orEmpty()).append('|')
+                append(n.desc?.take(10).orEmpty()).append(';')
+            }
+        }
+        return Integer.toHexString(raw.hashCode()).padStart(8, '0')
+    }
+
+    private fun inferNearbyLabels(nodes: List<ScreenNodeSnapshot>): List<ScreenNodeSnapshot> {
+        val labelCandidates = nodes.filter { n ->
+            !n.editable && !n.text.isNullOrBlank() && n.text.length in 2..48
+        }
+        return nodes.map { n ->
+            if (!n.editable) return@map n
+            var bestLabel: String? = null
+            var bestScore = Int.MAX_VALUE
+            for (lbl in labelCandidates) {
+                if (lbl.id == n.id) continue
+                val horizOverlap = minOf(lbl.right, n.right) - maxOf(lbl.left, n.left)
+                val verticalGapAbove = n.top - lbl.bottom
+                val isAbove = verticalGapAbove in -12..135 && (horizOverlap > 10 || abs(lbl.left - n.left) < 110)
+
+                val vertOverlap = minOf(lbl.bottom, n.bottom) - maxOf(lbl.top, n.top)
+                val horizGapLeft = n.left - lbl.right
+                val horizGapRight = lbl.left - n.right
+                val isBeside = vertOverlap > 6 && (horizGapLeft in -10..190 || horizGapRight in -10..190)
+
+                if (isAbove || isBeside) {
+                    val score = if (isAbove) {
+                        verticalGapAbove.coerceAtLeast(0) + abs(lbl.left - n.left) / 2
+                    } else {
+                        minOf(abs(horizGapLeft), abs(horizGapRight)) + 45
+                    }
+                    if (score < bestScore) {
+                        bestScore = score
+                        bestLabel = lbl.text
+                    }
+                }
+            }
+            if (bestLabel != null) n.copy(nearLabel = bestLabel) else n
+        }
+    }
 
     suspend fun captureScreen(
         context: Context,
@@ -150,7 +220,7 @@ object AccessibilityScreenAgent {
                             out = capturedNodes,
                             seenKeys = seenKeys,
                             nextId = { nextId++ },
-                            maxNodes = 175
+                            maxNodes = 220
                         )
                     }
 
@@ -173,23 +243,29 @@ object AccessibilityScreenAgent {
             if (attempt < 2) delay(320L)
         }
 
-        lastNodes = capturedNodes.associateBy { it.id }
+        val enrichedNodes = inferNearbyLabels(capturedNodes)
+        val screenHash = computeScreenHash(enrichedNodes)
+        lastNodes = enrichedNodes.associateBy { it.id }
 
         val formatted = buildString {
             appendLine("ActiveApp: $activePkg")
             if (!detectedUrlOrTitle.isNullOrBlank()) {
                 appendLine("HeaderOrUrl: $detectedUrlOrTitle")
             }
-            appendLine("ScreenPx: ${screenW}x${screenH}")
-            appendLine("VisibleElements (${capturedNodes.size}):")
-            for (n in capturedNodes) {
+            appendLine("ScreenPx: ${screenW}x${screenH} | Hash: $screenHash")
+            appendLine("VisibleElements (${enrichedNodes.size}):")
+            for (n in enrichedNodes) {
                 val flags = buildList {
                     if (n.editable) add("INPUT")
+                    if (n.focused) add("FOCUSED")
+                    if (n.selected) add("SELECTED")
+                    if (!n.enabled) add("DISABLED")
                     if (n.clickable) add("CLICKABLE")
                     if (n.scrollable) add("SCROLLABLE")
                     if (n.checked != null) add(if (n.checked) "CHECKED" else "UNCHECKED")
                 }.joinToString(",")
                 val label = listOfNotNull(
+                    n.nearLabel?.takeIf { it.isNotBlank() && it != n.text }?.let { "nearLabel=\"${it.take(55)}\"" },
                     n.text?.takeIf { it.isNotBlank() }?.let { "text=\"${it.take(140)}\"" },
                     n.hint?.takeIf { it.isNotBlank() }?.let { "hint=\"${it.take(70)}\"" },
                     n.desc?.takeIf { it.isNotBlank() && it != n.text }?.let { "desc=\"${it.take(90)}\"" },
@@ -208,18 +284,19 @@ object AccessibilityScreenAgent {
 
         TempDiagnosticsInspector.log(
             "PRO_AI_SCAN",
-            "Scanned pkg=$activePkg nodes=${capturedNodes.size} hasScreenshot=${screenshotB64 != null}"
+            "Scanned pkg=$activePkg nodes=${enrichedNodes.size} hasScreenshot=${screenshotB64 != null} hash=$screenHash"
         )
 
         return ScreenCaptureResult(
             packageName = activePkg,
             pageTitleOrUrl = detectedUrlOrTitle,
-            nodes = capturedNodes,
+            nodes = enrichedNodes,
             formattedTree = formatted,
             screenshotBase64 = screenshotB64,
             screenWidth = screenW,
             screenHeight = screenH,
-            accessibilityConnected = true
+            accessibilityConnected = true,
+            screenHash = screenHash
         )
     }
 
@@ -328,7 +405,10 @@ object AccessibilityScreenAgent {
                         clickable = clickable,
                         editable = editable,
                         scrollable = scrollable,
-                        checked = checked
+                        checked = checked,
+                        focused = node.isFocused,
+                        selected = node.isSelected,
+                        enabled = node.isEnabled
                     )
                 )
             }
@@ -423,27 +503,80 @@ object AccessibilityScreenAgent {
         } ?: (null to -1)
     }
 
-    suspend fun tapNode(context: Context, nodeId: Int): Boolean {
-        val service = SleepLockAccessibilityService.instance ?: return false
-        val snap = lastNodes[nodeId] ?: return false
+    suspend fun tapNode(context: Context, nodeId: Int): Boolean =
+        tapNodeDetailed(context, nodeId).ok
 
+    suspend fun tapNodeDetailed(context: Context, nodeId: Int): ActionExecResult {
+        val t0 = System.currentTimeMillis()
+        val service = SleepLockAccessibilityService.instance
+            ?: return ActionExecResult(false, "CHECK", "NO_SERVICE", "Accessibility service disconnected")
+        val snap = lastNodes[nodeId]
+            ?: return ActionExecResult(false, "LOOKUP", "NODE_NOT_FOUND", "node_id=$nodeId not in lastNodes(${lastNodes.size})")
+
+        val hashBefore = quickScreenHash(context)
         val isWeb = snap.pkg in browserPackages || snap.className.contains("WebView", ignoreCase = true)
+        val tx = snap.centerX.toInt()
+        val ty = snap.centerY.toInt()
+
         if (!isWeb) {
             val clickedNative = withContext(Dispatchers.Main) {
                 val live = findLiveNodeMatching(context, service, snap)
                 tryClickNodeOrAncestor(live)
             }
-            if (clickedNative) return true
+            if (clickedNative) {
+                delay(360L)
+                val hashAfter = quickScreenHash(context)
+                return ActionExecResult(
+                    ok = true,
+                    method = "NATIVE_CLICK",
+                    reasonCode = "OK",
+                    details = "Clicked native #${snap.id}",
+                    tapX = tx,
+                    tapY = ty,
+                    screenHashBefore = hashBefore,
+                    screenHashAfter = hashAfter,
+                    screenChanged = hashBefore.isNotBlank() && hashAfter.isNotBlank() && hashBefore != hashAfter,
+                    durationMs = System.currentTimeMillis() - t0
+                )
+            }
         }
 
-        // Dispatch crisp tap gesture at center; fallback to ancestor ACTION_CLICK if cancelled
         val tapped = tapAbsolute(service, snap.centerX, snap.centerY, durationMs = 110L)
-        if (tapped) return true
+        if (tapped) {
+            delay(380L)
+            val hashAfter = quickScreenHash(context)
+            return ActionExecResult(
+                ok = true,
+                method = "GESTURE_TAP",
+                reasonCode = "OK",
+                details = if (isWeb) "Web tap #${snap.id}" else "Gesture tap #${snap.id}",
+                tapX = tx,
+                tapY = ty,
+                screenHashBefore = hashBefore,
+                screenHashAfter = hashAfter,
+                screenChanged = hashBefore.isNotBlank() && hashAfter.isNotBlank() && hashBefore != hashAfter,
+                durationMs = System.currentTimeMillis() - t0
+            )
+        }
 
-        return withContext(Dispatchers.Main) {
+        val fallbackClicked = withContext(Dispatchers.Main) {
             val live = findLiveNodeMatching(context, service, snap)
             tryClickNodeOrAncestor(live)
         }
+        delay(350L)
+        val hashAfter = quickScreenHash(context)
+        return ActionExecResult(
+            ok = fallbackClicked,
+            method = "ANCESTOR_CLICK_FALLBACK",
+            reasonCode = if (fallbackClicked) "OK" else "GESTURE_CANCELLED",
+            details = if (fallbackClicked) "Gesture cancelled; ancestor ACTION_CLICK succeeded" else "Gesture cancelled & no clickable ancestor",
+            tapX = tx,
+            tapY = ty,
+            screenHashBefore = hashBefore,
+            screenHashAfter = hashAfter,
+            screenChanged = hashBefore.isNotBlank() && hashAfter.isNotBlank() && hashBefore != hashAfter,
+            durationMs = System.currentTimeMillis() - t0
+        )
     }
 
     private fun tryClickNodeOrAncestor(node: AccessibilityNodeInfo?): Boolean {
@@ -464,6 +597,30 @@ object AccessibilityScreenAgent {
         val x = (xNorm.coerceIn(0.01f, 0.99f)) * lastScreenWidth
         val y = (yNorm.coerceIn(0.01f, 0.99f)) * lastScreenHeight
         return tapAbsolute(service, x, y, durationMs = 110L)
+    }
+
+    suspend fun tapNormalizedDetailed(context: Context, xNorm: Float, yNorm: Float): ActionExecResult {
+        val t0 = System.currentTimeMillis()
+        val service = SleepLockAccessibilityService.instance
+            ?: return ActionExecResult(false, "CHECK", "NO_SERVICE", "Accessibility service disconnected")
+        val hashBefore = quickScreenHash(context)
+        val x = (xNorm.coerceIn(0.01f, 0.99f)) * lastScreenWidth
+        val y = (yNorm.coerceIn(0.01f, 0.99f)) * lastScreenHeight
+        val ok = tapAbsolute(service, x, y, durationMs = 110L)
+        delay(380L)
+        val hashAfter = quickScreenHash(context)
+        return ActionExecResult(
+            ok = ok,
+            method = "GESTURE_TAP_XY",
+            reasonCode = if (ok) "OK" else "GESTURE_CANCELLED",
+            details = "norm=(${"%.2f".format(java.util.Locale.US, xNorm)},${"%.2f".format(java.util.Locale.US, yNorm)})",
+            tapX = x.toInt(),
+            tapY = y.toInt(),
+            screenHashBefore = hashBefore,
+            screenHashAfter = hashAfter,
+            screenChanged = hashBefore.isNotBlank() && hashAfter.isNotBlank() && hashBefore != hashAfter,
+            durationMs = System.currentTimeMillis() - t0
+        )
     }
 
     private suspend fun tapAbsolute(
@@ -502,9 +659,18 @@ object AccessibilityScreenAgent {
         secretId: String,
         field: String,
         submitAfter: Boolean = false
-    ): Boolean {
-        val value = ProSecretsVault.getSecretFieldValue(context, secretId, field) ?: return false
-        return fillNode(context, nodeId, value, submitAfter)
+    ): Boolean = fillNodeWithSecretDetailed(context, nodeId, secretId, field, submitAfter).ok
+
+    suspend fun fillNodeWithSecretDetailed(
+        context: Context,
+        nodeId: Int,
+        secretId: String,
+        field: String,
+        submitAfter: Boolean = false
+    ): ActionExecResult {
+        val value = ProSecretsVault.getSecretFieldValue(context, secretId, field)
+            ?: return ActionExecResult(false, "VAULT_LOOKUP", "SECRET_MISSING", "secretId=$secretId field=$field not found")
+        return fillNodeDetailed(context, nodeId, value, submitAfter, isSecret = true)
     }
 
     suspend fun fillNode(
@@ -512,29 +678,47 @@ object AccessibilityScreenAgent {
         nodeId: Int,
         text: String,
         submitAfter: Boolean = false
-    ): Boolean {
-        val service = SleepLockAccessibilityService.instance ?: return false
-        val snap = lastNodes[nodeId] ?: return false
+    ): Boolean = fillNodeDetailed(context, nodeId, text, submitAfter).ok
+
+    suspend fun fillNodeDetailed(
+        context: Context,
+        nodeId: Int,
+        text: String,
+        submitAfter: Boolean = false,
+        isSecret: Boolean = false
+    ): ActionExecResult {
+        val t0 = System.currentTimeMillis()
+        val service = SleepLockAccessibilityService.instance
+            ?: return ActionExecResult(false, "CHECK", "NO_SERVICE", "Accessibility service disconnected")
+        val snap = lastNodes[nodeId]
+            ?: return ActionExecResult(false, "LOOKUP", "NODE_NOT_FOUND", "node_id=$nodeId not found in ${lastNodes.size} nodes")
+
+        val hashBefore = quickScreenHash(context)
+        val beforeText = snap.text.orEmpty()
 
         // Grab live node reference BEFORE tap (Android keeps it bound to the DOM element even if Chrome scrolls on keyboard open)
         val preTapTarget = withContext(Dispatchers.Main) {
             findStrictEditableMatching(context, service, snap)
         }
 
-        // Tap precisely inside the target node to focus ONLY this exact field
-        tapAbsolute(service, snap.centerX, snap.centerY, durationMs = 95L)
+        val tapped = tapAbsolute(service, snap.centerX, snap.centerY, durationMs = 95L)
         delay(380L)
 
         var activeTargetRef: AccessibilityNodeInfo? = null
+        var methodUsed = "NONE"
+        var afterValue = ""
+        var matchFound = false
+        var verified = false
+
         val filled = withContext(Dispatchers.Main) {
             val refreshedPre = preTapTarget?.takeIf { runCatching { it.refresh() }.getOrElse { false } }
             val target = refreshedPre ?: findStrictEditableMatching(context, service, snap) ?: return@withContext false
+            matchFound = true
             activeTargetRef = target
 
             runCatching { target.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
             runCatching { target.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
 
-            // Select existing text so it replaces cleanly instead of appending
             val existingLen = target.text?.length ?: snap.text?.length ?: 0
             if (existingLen > 0) {
                 val selArgs = Bundle().apply {
@@ -551,7 +735,13 @@ object AccessibilityScreenAgent {
             if (setOk) {
                 target.refresh()
                 val after = target.text?.toString().orEmpty()
-                if (after == text || (text.isNotEmpty() && after.isNotEmpty() && after != snap.text)) {
+                afterValue = after
+                val matchesTarget = text.isEmpty() && after.isEmpty() ||
+                    after == text ||
+                    (text.isNotEmpty() && after.contains(text.take(minOf(12, text.length))))
+                if (matchesTarget || (isSecret && after.isNotEmpty())) {
+                    methodUsed = "SET_TEXT"
+                    verified = true
                     return@withContext true
                 }
             }
@@ -566,7 +756,29 @@ object AccessibilityScreenAgent {
                 }
                 runCatching { target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs) }
             }
-            target.performAction(AccessibilityNodeInfo.ACTION_PASTE) || setOk
+            val pasteOk = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            target.refresh()
+            afterValue = target.text?.toString().orEmpty()
+            val pasteVerified = afterValue == text ||
+                (text.isNotEmpty() && afterValue.contains(text.take(minOf(12, text.length)))) ||
+                (isSecret && afterValue.isNotEmpty())
+            methodUsed = if (pasteOk) "PASTE_FALLBACK" else if (setOk) "SET_TEXT_UNVERIFIED" else "FAILED"
+            verified = pasteVerified
+            pasteOk || setOk
+        }
+
+        if (!matchFound) {
+            return ActionExecResult(
+                ok = false,
+                method = "MATCH",
+                reasonCode = "NO_EDITABLE_MATCH",
+                details = "tapped=$tapped, target #${snap.id} (${snap.className.substringAfterLast('.')}, edit=${snap.editable}) had no editable match",
+                tapX = snap.centerX.toInt(),
+                tapY = snap.centerY.toInt(),
+                beforeValue = beforeText,
+                screenHashBefore = hashBefore,
+                durationMs = System.currentTimeMillis() - t0
+            )
         }
 
         if (filled && submitAfter) {
@@ -581,14 +793,42 @@ object AccessibilityScreenAgent {
                 }
             }
         }
-        return filled
+
+        delay(220L)
+        val hashAfter = quickScreenHash(context)
+        val reason = when {
+            !filled -> "FILL_ACTION_FAILED"
+            !verified && !isSecret && afterValue != text -> "VALUE_MISMATCH"
+            else -> "OK"
+        }
+        return ActionExecResult(
+            ok = filled && (verified || isSecret || submitAfter),
+            method = methodUsed,
+            reasonCode = reason,
+            details = if (reason == "VALUE_MISMATCH") "Wanted len=${text.length}, got len=${afterValue.length}" else if (submitAfter) "Filled + IME_ENTER" else "Verified=$verified",
+            tapX = snap.centerX.toInt(),
+            tapY = snap.centerY.toInt(),
+            beforeValue = beforeText,
+            afterValue = afterValue,
+            screenHashBefore = hashBefore,
+            screenHashAfter = hashAfter,
+            screenChanged = hashBefore.isNotBlank() && hashAfter.isNotBlank() && hashBefore != hashAfter,
+            durationMs = System.currentTimeMillis() - t0
+        )
     }
 
     suspend fun scrollScreen(direction: String): Boolean {
         val service = SleepLockAccessibilityService.instance ?: return false
-        val dir = direction.lowercase().trim()
+        return scrollScreenDetailed(service.applicationContext, direction).ok
+    }
 
-        // 1. Try smooth middle-safe-zone touch swipe first (avoids browser top bar & bottom nav bar)
+    suspend fun scrollScreenDetailed(context: Context, direction: String): ActionExecResult {
+        val t0 = System.currentTimeMillis()
+        val service = SleepLockAccessibilityService.instance
+            ?: return ActionExecResult(false, "CHECK", "NO_SERVICE", "Accessibility service disconnected")
+        val dir = direction.lowercase().trim()
+        val hashBefore = quickScreenHash(context)
+
         val gestureOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             val w = lastScreenWidth.toFloat()
             val h = lastScreenHeight.toFloat()
@@ -603,7 +843,6 @@ object AccessibilityScreenAgent {
             dispatchSwipe(service, sx, sy, ex, ey, if (dir == "top" || dir == "bottom") 320L else 480L)
         } else false
 
-        // 2. Also attempt native Accessibility scroll action on the largest scrollable container as reinforcement / fallback
         val actionOk = withContext(Dispatchers.Main) {
             val ctx = service.applicationContext
             val roots = collectTargetRoots(ctx, service)
@@ -634,7 +873,26 @@ object AccessibilityScreenAgent {
             bestScrollNode?.performAction(scrollAction) ?: false
         }
 
-        return gestureOk || actionOk
+        delay(400L)
+        val hashAfter = quickScreenHash(context)
+        val changed = hashBefore.isNotBlank() && hashAfter.isNotBlank() && hashBefore != hashAfter
+        val method = when {
+            gestureOk && actionOk -> "SWIPE+NODE_SCROLL"
+            gestureOk -> "SWIPE"
+            actionOk -> "NODE_SCROLL"
+            else -> "FAILED"
+        }
+        val ok = gestureOk || actionOk
+        return ActionExecResult(
+            ok = ok,
+            method = method,
+            reasonCode = if (!ok) "GESTURE_CANCELLED" else if (!changed) "SCREEN_UNCHANGED" else "OK",
+            details = "dir=$dir changed=$changed",
+            screenHashBefore = hashBefore,
+            screenHashAfter = hashAfter,
+            screenChanged = changed,
+            durationMs = System.currentTimeMillis() - t0
+        )
     }
 
     suspend fun scrollUntilText(

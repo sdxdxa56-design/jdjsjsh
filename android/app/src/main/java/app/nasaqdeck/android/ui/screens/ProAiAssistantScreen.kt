@@ -33,9 +33,11 @@ import app.nasaqdeck.android.pro.FloatingAiAssistantService
 import app.nasaqdeck.android.pro.GeminiApiKeySlot
 import app.nasaqdeck.android.pro.ProAiSession
 import app.nasaqdeck.android.pro.ProAiStorage
+import app.nasaqdeck.android.pro.ProAiTraceRecorder
 import app.nasaqdeck.android.pro.ProGeminiClient
 import app.nasaqdeck.android.pro.ProSecretsVault
 import app.nasaqdeck.android.pro.SecretEntry
+import app.nasaqdeck.android.pro.TraceStats
 import app.nasaqdeck.android.service.LockHelper
 import app.nasaqdeck.android.ui.theme.*
 import kotlinx.coroutines.launch
@@ -76,6 +78,10 @@ fun ProAiAssistantScreen() {
         mutableStateOf(ProAiStorage.getOrCreateActiveSession(context).id)
     }
 
+    // AI Movement & Execution Trace Inspector state
+    var traceStats by remember { mutableStateOf(ProAiTraceRecorder.getStats(context)) }
+    var showTracePreview by remember { mutableStateOf(false) }
+
     // Secrets Vault state
     var autoCaptureSecrets by remember { mutableStateOf(ProSecretsVault.isAutoCaptureEnabled(context)) }
     var secrets by remember { mutableStateOf(ProSecretsVault.loadSecrets(context)) }
@@ -105,6 +111,7 @@ fun ProAiAssistantScreen() {
         selectedModel = ProAiStorage.getSelectedModel(context)
         autoCaptureSecrets = ProSecretsVault.isAutoCaptureEnabled(context)
         secrets = ProSecretsVault.loadSecrets(context)
+        traceStats = ProAiTraceRecorder.getStats(context)
     }
 
     fun copyToClipboard(label: String, text: String) {
@@ -546,6 +553,124 @@ fun ProAiAssistantScreen() {
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(12.dp)
                             )
+                        }
+                    }
+                }
+
+                // Live AI Movement & Execution Trace Inspector Card (Copyable Report)
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF151930)),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Default.Analytics, null, tint = Color(0xFFA78BFA), modifier = Modifier.size(19.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "مراقب وفاحص تحركات النموذج (تقرير للنسخ)",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.5.sp,
+                                        color = Color.White
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { traceStats = ProAiTraceRecorder.getStats(context) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "تحديث", tint = Color(0xFFA78BFA), modifier = Modifier.size(16.dp))
+                                }
+                            }
+
+                            Text(
+                                "يسجّل تلقائياً كيف تحرّك المساعد، كيف قرأ الحقول والـ nearLabel، كيف كتب وتحقّق من القيمة، وهل تغيّرت الشاشة (مع إخفاء جميع كلمات السر والمفاتيح).",
+                                fontSize = 11.2.sp,
+                                color = Color(0xFFCBD5E1),
+                                lineHeight = 16.sp
+                            )
+
+                            Surface(
+                                color = Color(0xFF0B1020),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        "${traceStats.runCount} تشغيل · ${traceStats.totalActions} حركة · ${traceStats.failedActions} فشل · ${traceStats.anomalyCount} تنبيه",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (traceStats.failedActions > 0 || traceStats.anomalyCount > 0) Color(0xFFFBBF24) else Color(0xFF5EEAD4)
+                                    )
+                                    if (traceStats.latestSummary.isNotBlank()) {
+                                        Text(
+                                            "آخر جلسة: ${traceStats.latestSummary}",
+                                            fontSize = 10.8.sp,
+                                            color = NasaqMuted
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(
+                                    onClick = {
+                                        traceStats = ProAiTraceRecorder.getStats(context)
+                                        copyToClipboard(
+                                            "تقرير تحركات النموذج",
+                                            ProAiTraceRecorder.formatReport(context)
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1.4f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED))
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, null, Modifier.size(15.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("نسخ تقرير التحركات", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        traceStats = ProAiTraceRecorder.getStats(context)
+                                        showTracePreview = !showTracePreview
+                                    },
+                                    modifier = Modifier.weight(0.8f),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    Text(if (showTracePreview) "إخفاء" else "عرض", fontSize = 11.5.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        ProAiTraceRecorder.clearAll(context)
+                                        traceStats = ProAiTraceRecorder.getStats(context)
+                                        showTracePreview = false
+                                        statusNotice = true to "تم مسح سجل تحركات النموذج ✓"
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text("مسح", fontSize = 11.5.sp, color = Color(0xFFF87171))
+                                }
+                            }
+
+                            if (showTracePreview) {
+                                Surface(
+                                    color = Color(0xFF070B14),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = ProAiTraceRecorder.formatReport(context, maxRuns = 2).take(3500),
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 9.5.sp,
+                                        lineHeight = 13.sp,
+                                        color = Color(0xFFCBD5E1),
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

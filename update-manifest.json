@@ -1,8 +1,8 @@
 {
   "forceUpdate": false,
-  "minRequiredVersionCode": 10008,
-  "latestVersionName": "1.4.2",
-  "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.4.2-release.apk",
+  "minRequiredVersionCode": 10009,
+  "latestVersionName": "1.5.0",
+  "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.5.0-release.apk",
   "apkpureStoreUrl": "https://apkpure.com/ar/p/app.nasaqdeck.android",
-  "releaseNotes": "يتوفر إصدار جديد من نَسَق دِك (v1.4.2 Pro) مع إصلاح تنفيذ أوامر json وتعبئة الحقول وتمرير المتصفح."
+  "releaseNotes": "يتوفر إصدار جديد من نَسَق دِك (v1.5.0 Pro) مع ترقية قراءة الحقول nearLabel والتحقق من الكتابة والتمرير، وإضافة مراقب ومسجّل تحركات النموذج القابل للنسخ."
 }

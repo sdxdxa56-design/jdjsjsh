@@ -71,10 +71,10 @@ fun AdminControlScreen() {
     var uploadResult by remember { mutableStateOf<String?>(null) }
 
     var forceUpdateEnabled by remember { mutableStateOf(true) }
-    var minVersionCodeText by remember { mutableStateOf("10008") }
-    var latestVersionName by remember { mutableStateOf("1.4.2") }
+    var minVersionCodeText by remember { mutableStateOf("10009") }
+    var latestVersionName by remember { mutableStateOf("1.5.0") }
     var apkDownloadUrl by remember {
-        mutableStateOf("https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.4.2-release.apk")
+        mutableStateOf("https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.5.0-release.apk")
     }
     var apkpureStoreUrl by remember { mutableStateOf("https://apkpure.com/ar/p/app.nasaqdeck.android") }
     var releaseNotes by remember {
@@ -473,7 +473,7 @@ fun AdminControlScreen() {
                         OutlinedTextField(
                             value = latestVersionName,
                             onValueChange = { latestVersionName = it },
-                            label = { Text("اسم الإصدار (مثلاً 1.4.2)") },
+                            label = { Text("اسم الإصدار (مثلاً 1.5.0)") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -514,8 +514,8 @@ fun AdminControlScreen() {
                             configResult = null
                             val state = RemoteForceUpdateState(
                                 forceUpdateEnabled = forceUpdateEnabled,
-                                minRequiredVersionCode = minVersionCodeText.toLongOrNull() ?: 10008L,
-                                latestVersionName = latestVersionName.ifBlank { "1.4.2" },
+                                minRequiredVersionCode = minVersionCodeText.toLongOrNull() ?: 10009L,
+                                latestVersionName = latestVersionName.ifBlank { "1.5.0" },
                                 updateApkUrl = apkDownloadUrl,
                                 apkpureStoreUrl = apkpureStoreUrl,
                                 releaseNotes = releaseNotes
