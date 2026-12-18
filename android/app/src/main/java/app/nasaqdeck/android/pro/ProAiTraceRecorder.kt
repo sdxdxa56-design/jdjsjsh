@@ -123,7 +123,12 @@ object ProAiTraceRecorder {
         aiLatencyMs: Long,
         replyText: String,
         actions: List<ProAiAction>,
-        wantsContinue: Boolean
+        wantsContinue: Boolean,
+        usedProvider: String = "",
+        usedKeyLabel: String = "",
+        promptChars: Int = 0,
+        screenshotKb: Int = 0,
+        attempts: List<AiAttemptTrace> = emptyList()
     ) {
         val id = runId ?: activeRunId ?: return
         mutateRun(context, id) { run ->
@@ -134,12 +139,23 @@ object ProAiTraceRecorder {
             stepObj.put("page", urlOrTitle.orEmpty().take(80))
             stepObj.put("nodes", nodeCount)
             stepObj.put("screenshot", hasScreenshot)
+            stepObj.put("shotKb", screenshotKb)
+            stepObj.put("promptChars", promptChars)
             stepObj.put("screenHash", screenHash.take(10))
             stepObj.put("model", modelUsed)
+            if (usedProvider.isNotBlank()) stepObj.put("provider", usedProvider)
+            if (usedKeyLabel.isNotBlank()) stepObj.put("keyLabel", usedKeyLabel.take(36))
             stepObj.put("aiLatencyMs", aiLatencyMs)
             stepObj.put("wantsContinue", wantsContinue)
             stepObj.put("reply", maskSensitive(replyText).take(160))
             stepObj.put("plannedCount", actions.size)
+            if (attempts.isNotEmpty()) {
+                val wf = JSONArray()
+                attempts.forEach { a ->
+                    wf.put("${a.provider}/${a.keyLabel.take(14)}/${a.model}:${a.outcome}(${a.httpCode}) ${a.latencyMs}ms${if (a.note.isNotBlank()) " [${a.note.take(45)}]" else ""}")
+                }
+                stepObj.put("waterfall", wf)
+            }
             val planned = JSONArray()
             actions.forEach { a ->
                 planned.put(
@@ -348,6 +364,8 @@ object ProAiTraceRecorder {
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
             val stats = getStats(context)
             appendLine("Summary: runs=${stats.runCount} totalActions=${stats.totalActions} failed=${stats.failedActions} anomalies=${stats.anomalyCount}")
+            appendLine()
+            append(ProSecretsVault.formatQuotaMatrixReport(context))
             if (runs.length() == 0) {
                 appendLine("(لا توجد جلسات مسجلة بعد — شغّل المساعد العائم ونفّذ مهمة ثم انسخ التقرير.)")
                 return@buildString
@@ -371,14 +389,21 @@ object ProAiTraceRecorder {
                 val steps = r.optJSONArray("steps") ?: JSONArray()
                 for (s in 0 until steps.length()) {
                     val st = steps.optJSONObject(s) ?: continue
+                    val provTag = st.optString("provider").takeIf { it.isNotBlank() }?.let { "$it/" }.orEmpty()
+                    val keyTag = st.optString("keyLabel").takeIf { it.isNotBlank() }?.let { "($it)" }.orEmpty()
                     appendLine(
                         "  [Step ${st.optInt("step")}] ${st.optString("time")} pkg=${st.optString("pkg")} " +
-                            "nodes=${st.optInt("nodes")} shot=${st.optBoolean("screenshot")} " +
-                            "model=${st.optString("model")} latency=${st.optLong("aiLatencyMs")}ms " +
+                            "nodes=${st.optInt("nodes")} prompt=${st.optInt("promptChars")}c shot=${st.optInt("shotKb")}KB " +
+                            "model=${provTag}${st.optString("model")}$keyTag latency=${st.optLong("aiLatencyMs")}ms " +
                             "cont=${st.optBoolean("wantsContinue")} hash=${st.optString("screenHash")}"
                     )
                     if (st.optString("page").isNotBlank()) {
                         appendLine("    Page: ${st.optString("page")}")
+                    }
+                    val wf = st.optJSONArray("waterfall")
+                    if (wf != null && wf.length() > 0) {
+                        appendLine("    Waterfall:")
+                        for (w in 0 until wf.length()) appendLine("      > ${wf.optString(w)}")
                     }
                     if (st.optString("reply").isNotBlank()) {
                         appendLine("    AI Thought: ${st.optString("reply")}")

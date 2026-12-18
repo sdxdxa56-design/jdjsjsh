@@ -795,8 +795,8 @@ class FloatingAiAssistantService : Service() {
         bar.removeAllViews()
 
         val titleTv = TextView(this).apply {
-            text = "🔑 مفاتيح Gemini (استبدل المفتاح هنا مع بقاء نفس المحادثة):"
-            textSize = 11f
+            text = "🔑 مفاتيح AI (Gemini / ChatGPT / DeepSeek / Groq / OpenRouter):"
+            textSize = 10.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#E8C988"))
             setPadding(0, 0, 0, dp(6))
@@ -811,13 +811,21 @@ class FloatingAiAssistantService : Service() {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             keys.forEach { slot ->
                 val isCurrent = slot.id == activeSlot?.id
+                val provShort = when (slot.provider) {
+                    GeminiApiKeySlot.PROVIDER_OPENAI -> "GPT"
+                    GeminiApiKeySlot.PROVIDER_DEEPSEEK -> "DS"
+                    GeminiApiKeySlot.PROVIDER_GROQ -> "Groq"
+                    GeminiApiKeySlot.PROVIDER_OPENROUTER -> "OR"
+                    GeminiApiKeySlot.PROVIDER_CUSTOM -> "API"
+                    else -> "G"
+                }
                 val chip = TextView(this).apply {
                     val stateTag = when {
                         isCurrent && !slot.exhausted -> " ✓"
                         slot.exhausted -> " ⚠ نَفِد"
                         else -> ""
                     }
-                    text = "${slot.label}$stateTag"
+                    text = "[$provShort] ${slot.label}$stateTag"
                     textSize = 10.5f
                     setTextColor(
                         Color.parseColor(
@@ -863,7 +871,7 @@ class FloatingAiAssistantService : Service() {
         }
 
         val keyEt = EditText(this).apply {
-            hint = "ألصق مفتاح Gemini جديد هنا..."
+            hint = "ألصق مفتاح Gemini أو sk-... أو gsk_..."
             setHintTextColor(Color.parseColor("#64748B"))
             setTextColor(Color.WHITE)
             textSize = 11.5f
@@ -903,11 +911,12 @@ class FloatingAiAssistantService : Service() {
             setOnClickListener {
                 val pasted = keyEt.text?.toString()?.trim().orEmpty()
                 if (pasted.isBlank()) return@setOnClickListener
-                ProSecretsVault.addOrActivateGeminiKey(applicationContext, pasted)
+                val detected = GeminiApiKeySlot.detectProviderFromKey(pasted)
+                ProSecretsVault.addOrActivateGeminiKey(applicationContext, pasted, provider = detected)
                 showKeySwitcher = false
                 enableOverlayInputFocus(false)
                 refreshKeySwitcherBar()
-                statusBadgeView?.text = "✓ تم حفظ المفتاح الجديد في نفس المحادثة"
+                statusBadgeView?.text = "✓ تم حفظ مفتاح ${GeminiApiKeySlot.providerDisplayName(detected)}"
                 retryPendingAfterKeySwitch()
             }
         }
@@ -1284,12 +1293,20 @@ class FloatingAiAssistantService : Service() {
                 aiLatencyMs = aiLatencyMs,
                 replyText = response.replyText,
                 actions = response.actions,
-                wantsContinue = response.wantsContinueAfter
+                wantsContinue = response.wantsContinueAfter,
+                usedProvider = response.usedProvider,
+                usedKeyLabel = response.usedKeyLabel,
+                promptChars = response.promptChars,
+                screenshotKb = response.screenshotKb,
+                attempts = response.attempts
             )
 
+            val quotaPrefix = if (response.quotaNotices.isNotEmpty()) {
+                response.quotaNotices.distinct().take(3).joinToString("\n") + "\n\n"
+            } else ""
             val assistantMsg = ProAiMessage(
                 role = "assistant",
-                text = response.replyText,
+                text = quotaPrefix + response.replyText,
                 actions = response.actions
             )
             currentSession = ProAiStorage.appendMessageToSession(
@@ -1534,14 +1551,22 @@ class FloatingAiAssistantService : Service() {
                 aiLatencyMs = aiLatencyMs,
                 replyText = response.replyText,
                 actions = response.actions,
-                wantsContinue = response.wantsContinueAfter
+                wantsContinue = response.wantsContinueAfter,
+                usedProvider = response.usedProvider,
+                usedKeyLabel = response.usedKeyLabel,
+                promptChars = response.promptChars,
+                screenshotKb = response.screenshotKb,
+                attempts = response.attempts
             )
 
+            val contQuotaPrefix = if (response.quotaNotices.isNotEmpty()) {
+                response.quotaNotices.distinct().take(2).joinToString("\n") + "\n\n"
+            } else ""
             if (response.actions.isEmpty()) {
                 currentSession = ProAiStorage.appendMessageToSession(
                     applicationContext,
                     sessionId,
-                    ProAiMessage(role = "assistant", text = response.replyText)
+                    ProAiMessage(role = "assistant", text = contQuotaPrefix + response.replyText)
                 )
                 finalStatus = if (lastHadFailure) "COMPLETED_WITH_ERRORS" else "COMPLETED"
                 break

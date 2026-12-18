@@ -1,8 +1,8 @@
 {
   "forceUpdate": false,
-  "minRequiredVersionCode": 10010,
-  "latestVersionName": "1.6.0",
-  "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.6.0-release.apk",
+  "minRequiredVersionCode": 10011,
+  "latestVersionName": "1.7.0",
+  "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.7.0-release.apk",
   "apkpureStoreUrl": "https://apkpure.com/ar/p/app.nasaqdeck.android",
-  "releaseNotes": "إصدار v1.6.0 Pro: إضافة المتصفح الذكي المتكامل متعدد التبويبات (يعمل بالخلفية مع إشعار عند الانتهاء، وربط مباشر بخزنة الأسرار والهوية الافتراضية، ومراقب أداء قابل للنسخ)."
+  "releaseNotes": "إصدار v1.7.0 Pro: دعم مفاتيح متعددة المزودين (Gemini/ChatGPT/DeepSeek/Groq/OpenRouter) مع تتبع الحصص لكل نموذج، تبديل فوري أسرع عند 503 أو انتهاء المهلة، معالجة حظر Google WebView بزر فتح في Chrome، نقر احتياطي ذكي لعناصر المتصفح، وفحص أداء شامل."
 }

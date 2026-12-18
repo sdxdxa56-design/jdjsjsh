@@ -269,6 +269,55 @@ fun ProAiBrowserScreen() {
             }
         }
 
+        // Honest Google WebView Sign-In Rejection Banner (with 1-tap Chrome fallback)
+        AnimatedVisibility(visible = activeTab?.isGoogleBlocked == true) {
+            Surface(color = Color(0xFF3A1D0D)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        "⚠ Google حظرت تسجيل الدخول داخل المتصفح المدمج (سياسة أمان WebView). افتح الصفحة في Chrome وسجّل دخولك بأمان مع الدائرة العائمة.",
+                        color = Color(0xFFFED7AA),
+                        fontSize = 11.2.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = {
+                                activeTab?.let { ProBrowserManager.openInExternalChrome(context, it.url) }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEA580C)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Default.OpenInBrowser, null, Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("فتح في Chrome", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                activeTab?.let { ProBrowserManager.toggleDesktopMode(it.id) }
+                            },
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text("وضع الكمبيوتر", fontSize = 10.5.sp, color = Color(0xFFFDE68A))
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                activeTab?.let { copyText("رابط الصفحة", it.url) }
+                            },
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text("نسخ الرابط", fontSize = 10.5.sp, color = Color(0xFF93C5FD))
+                        }
+                    }
+                }
+            }
+        }
+
         // 3. Live Persistent WebView Viewport
         Box(
             modifier = Modifier
@@ -603,18 +652,18 @@ fun ProAiBrowserScreen() {
                                     }
                                     item {
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                            Button(
-                                                onClick = {
-                                                    traceStats = ProBrowserTraceRecorder.getStats(context)
-                                                    copyText("تقرير أداء المتصفح الذكي", ProBrowserTraceRecorder.formatReport(context))
-                                                },
-                                                modifier = Modifier.weight(1.4f),
-                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED))
-                                            ) {
-                                                Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("نسخ تقرير الفحص", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                            }
+                                                Button(
+                                                    onClick = {
+                                                        traceStats = ProBrowserTraceRecorder.getStats(context)
+                                                        copyText("التقرير الشامل للمتصفح والحصص", ProBrowserTraceRecorder.formatReport(context))
+                                                    },
+                                                    modifier = Modifier.weight(1.4f),
+                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED))
+                                                ) {
+                                                    Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("نسخ التقرير الشامل", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                }
                                             OutlinedButton(
                                                 onClick = { showTracePreview = !showTracePreview },
                                                 modifier = Modifier.weight(0.7f)

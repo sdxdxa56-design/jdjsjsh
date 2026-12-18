@@ -208,6 +208,24 @@ class ProBrowserAgentService : Service() {
                         includeScreenshot = ProAiStorage.isIncludeScreenshot(applicationContext)
                     )
 
+                    // Stop immediately if Google blocks embedded WebView login (saves quota & gives honest Chrome fallback)
+                    if (ProBrowserManager.isGoogleSignInRejectedUrl(dom.url)) {
+                        val msg = "حظرت Google تسجيل الدخول داخل المتصفح المدمج (سياسة أمان WebView). اضغط «فتح في Chrome» بالبنر العلوي وسجّل دخولك هناك مع الدائرة العائمة، أو استخدم مفتاح API / موقعاً آخر هنا."
+                        ProBrowserTraceRecorder.recordNotice(applicationContext, runId, step, "GOOGLE_WEBVIEW_BLOCK", dom.url)
+                        ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "⚠ $msg", stepIndex = step))
+                        ProBrowserManager.updateAgentState {
+                            it.copy(
+                                status = BrowserAgentRunStatus.PAUSED_USER_HELP,
+                                statusMessage = "Google حظرت WebView — افتحه في Chrome",
+                                pauseReason = msg
+                            )
+                        }
+                        sendCompletionAlert("⚠ تسجيل دخول Google يتطلب Chrome", msg)
+                        finalStatus = "PAUSED_USER_HELP"
+                        finalSummary = msg
+                        break
+                    }
+
                     // Smart safety pause if CAPTCHA / 2FA OTP appears (don't waste quota retrying!)
                     if ((dom.hasCaptcha || dom.hasOtp) && !isResume) {
                         val what = if (dom.hasCaptcha) "تحقق بشري (CAPTCHA)" else "رمز تحقق ثنائي (OTP / 2FA)"
@@ -298,8 +316,23 @@ class ProBrowserAgentService : Service() {
                         modelUsed = aiResp.usedModel.ifBlank { preferredModel },
                         consoleErrors = dom.consoleErrors,
                         httpError = dom.httpError,
-                        replyText = aiResp.replyText
+                        replyText = aiResp.replyText,
+                        usedProvider = aiResp.usedProvider,
+                        usedKeyLabel = aiResp.usedKeyLabel,
+                        promptChars = aiResp.promptChars,
+                        screenshotKb = aiResp.screenshotKb,
+                        attempts = aiResp.attempts
                     )
+
+                    if (aiResp.quotaNotices.isNotEmpty()) {
+                        ProBrowserManager.appendChat(
+                            BrowserChatEntry(
+                                role = "system",
+                                text = aiResp.quotaNotices.distinct().take(3).joinToString("\n"),
+                                stepIndex = step
+                            )
+                        )
+                    }
 
                     val actions = aiResp.actions
                     if (actions.isEmpty()) {

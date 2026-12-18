@@ -10,9 +10,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
 
 data class ProGeminiResponse(
     val ok: Boolean,
@@ -20,8 +17,14 @@ data class ProGeminiResponse(
     val actions: List<ProAiAction> = emptyList(),
     val wantsContinueAfter: Boolean = false,
     val usedModel: String = "",
+    val usedProvider: String = "",
+    val usedKeyLabel: String = "",
     val errorMessage: String? = null,
-    val needsKeyReplacement: Boolean = false
+    val needsKeyReplacement: Boolean = false,
+    val quotaNotices: List<String> = emptyList(),
+    val attempts: List<AiAttemptTrace> = emptyList(),
+    val promptChars: Int = 0,
+    val screenshotKb: Int = 0
 )
 
 data class ProBrowserGeminiResponse(
@@ -29,12 +32,17 @@ data class ProBrowserGeminiResponse(
     val replyText: String,
     val actions: List<BrowserAction> = emptyList(),
     val usedModel: String = "",
+    val usedProvider: String = "",
+    val usedKeyLabel: String = "",
     val errorMessage: String? = null,
-    val needsKeyReplacement: Boolean = false
+    val needsKeyReplacement: Boolean = false,
+    val quotaNotices: List<String> = emptyList(),
+    val attempts: List<AiAttemptTrace> = emptyList(),
+    val promptChars: Int = 0,
+    val screenshotKb: Int = 0
 )
 
 object ProGeminiClient {
-    private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
     private val SYSTEM_PROMPT = """
 أنت «مساعد نَسَق دِك Pro الذكي» — وكيل متصفح وتطبيقات محترف يعمل كإنسان تماماً على **جميع المواقع في جميع المتصفحات** (Chrome، Brave، Firefox، Samsung، Edge، وغيرها) و**جميع تطبيقات الهاتف**.
@@ -95,24 +103,24 @@ object ProGeminiClient {
         preferredModel: String
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
-        if (cleanKey.isBlank()) {
-            return@withContext false to "أدخل مفتاح Gemini API أولاً."
+        if (cleanKey.isNotBlank()) {
+            ProSecretsVault.addOrActivateGeminiKey(context, cleanKey)
         }
-        val payload = JSONObject().apply {
-            put(
-                "contents",
-                JSONArray().put(
-                    JSONObject().apply {
-                        put("role", "user")
-                        put("parts", JSONArray().put(JSONObject().put("text", "قل: جاهز")))
-                    }
-                )
-            )
-            put("generationConfig", JSONObject().put("maxOutputTokens", 24))
-        }
-        val res = callWithKeyAndModelFallback(context, cleanKey, preferredModel, payload, allowBackupKeys = false)
+        val activeSlot = ProSecretsVault.getActiveGeminiKeySlot(context)
+            ?: return@withContext false to "أدخل مفتاح API أولاً (Gemini / ChatGPT / DeepSeek / Groq / OpenRouter)."
+        val res = ProAiProviderRouter.generate(
+            context = context,
+            preferredModel = preferredModel,
+            systemInstruction = "",
+            userPrompt = "قل: جاهز",
+            screenshotBase64 = null,
+            temperature = 0.0,
+            maxOutputTokens = 24
+        )
         if (res.ok) {
-            true to "تم الاتصال بنجاح عبر النموذج ${res.usedModel} ✓"
+            val pName = GeminiApiKeySlot.providerDisplayName(res.usedProvider.ifBlank { activeSlot.provider })
+            val notes = if (res.quotaNotices.isNotEmpty()) "\n" + res.quotaNotices.distinct().take(4).joinToString("\n") else ""
+            true to "تم الاتصال بنجاح عبر $pName · ${res.usedModel} (${res.usedKeyLabel}) ✓$notes"
         } else {
             false to (res.errorMessage ?: "فشل فحص المفتاح")
         }
@@ -129,17 +137,18 @@ object ProGeminiClient {
         isContinuationStep: Boolean = false
     ): ProGeminiResponse = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim().ifBlank { ProAiStorage.getApiKey(context) }
-        if (cleanKey.isBlank()) {
+        if (cleanKey.isBlank() && ProSecretsVault.loadGeminiKeys(context).isEmpty()) {
             return@withContext ProGeminiResponse(
                 ok = false,
                 replyText = "",
-                errorMessage = "لا يوجد مفتاح Gemini API نشط. أضف مفتاحاً الآن لمتابعة نفس المحادثة.",
+                errorMessage = "لا يوجد مفتاح AI نشط. أضف مفتاح Gemini أو ChatGPT أو DeepSeek لمتابعة نفس المحادثة.",
                 needsKeyReplacement = true
             )
         }
 
-        val contents = JSONArray()
-        history.takeLast(14).forEach { msg ->
+        val geminiHistory = JSONArray()
+        val textHistoryForOpenAi = StringBuilder()
+        history.takeLast(12).forEach { msg ->
             if (msg.text.isNotBlank()) {
                 val role = if (msg.role == "assistant") "model" else "user"
                 val contextPrefix = if (msg.role == "user" && !msg.screenContextLabel.isNullOrBlank()) {
@@ -148,17 +157,14 @@ object ProGeminiClient {
                 val execSuffix = if (msg.role == "assistant" && !msg.executionLog.isNullOrBlank()) {
                     "\n[نتيجة التنفيذ الفعلي على الشاشة: ${msg.executionLog}]"
                 } else ""
-                contents.put(
+                val combined = "$contextPrefix${msg.text}$execSuffix"
+                geminiHistory.put(
                     JSONObject().apply {
                         put("role", role)
-                        put(
-                            "parts",
-                            JSONArray().put(
-                                JSONObject().put("text", "$contextPrefix${msg.text}$execSuffix")
-                            )
-                        )
+                        put("parts", JSONArray().put(JSONObject().put("text", combined)))
                     }
                 )
+                textHistoryForOpenAi.appendLine("${if (msg.role == "assistant") "المساعد" else "المستخدم"}: ${combined.take(260)}")
             }
         }
 
@@ -187,68 +193,50 @@ object ProGeminiClient {
             appendLine(workingMemoryBlock)
             appendLine()
             appendLine(vaultSummary)
+            if (textHistoryForOpenAi.isNotBlank() && ProSecretsVault.getActiveGeminiKeySlot(context)?.provider != GeminiApiKeySlot.PROVIDER_GEMINI) {
+                appendLine()
+                appendLine("=== ملخص المحادثة السابقة ===")
+                appendLine(textHistoryForOpenAi.toString().take(2400))
+            }
             appendLine()
             appendLine("=== محتوى الشاشة الحالية (Accessibility Tree) ===")
-            appendLine(screen.formattedTree.take(18_000))
+            appendLine(screen.formattedTree.take(14_500))
         }
 
-        val currentParts = JSONArray()
-        currentParts.put(JSONObject().put("text", promptText))
-
-        if (!screen.screenshotBase64.isNullOrBlank()) {
-            currentParts.put(
-                JSONObject().put(
-                    "inline_data",
-                    JSONObject().apply {
-                        put("mime_type", "image/jpeg")
-                        put("data", screen.screenshotBase64)
-                    }
-                )
-            )
-        }
-
-        contents.put(
-            JSONObject().apply {
-                put("role", "user")
-                put("parts", currentParts)
-            }
-        )
-
-        val payload = JSONObject().apply {
-            put(
-                "system_instruction",
-                JSONObject().put(
-                    "parts",
-                    JSONArray().put(JSONObject().put("text", SYSTEM_PROMPT))
-                )
-            )
-            put("contents", contents)
-            put(
-                "generationConfig",
-                JSONObject().apply {
-                    put("temperature", 0.25)
-                    put("maxOutputTokens", 1800)
-                }
-            )
-        }
-
-        val apiResult = callWithKeyAndModelFallback(
+        val apiResult = ProAiProviderRouter.generate(
             context = context,
-            initialKey = cleanKey,
             preferredModel = preferredModel,
-            payload = payload,
-            allowBackupKeys = true
+            systemInstruction = SYSTEM_PROMPT,
+            userPrompt = promptText,
+            screenshotBase64 = screen.screenshotBase64,
+            geminiHistory = geminiHistory,
+            temperature = 0.25,
+            maxOutputTokens = 1600
         )
+
         if (!apiResult.ok) {
             return@withContext ProGeminiResponse(
                 ok = false,
                 replyText = "",
                 usedModel = apiResult.usedModel,
+                usedProvider = apiResult.usedProvider,
+                usedKeyLabel = apiResult.usedKeyLabel,
                 errorMessage = apiResult.errorMessage,
-                needsKeyReplacement = apiResult.needsKeyReplacement
+                needsKeyReplacement = apiResult.needsKeyReplacement,
+                quotaNotices = apiResult.quotaNotices,
+                attempts = apiResult.attempts,
+                promptChars = apiResult.promptChars,
+                screenshotKb = apiResult.screenshotKb
             )
         }
-        parseModelText(apiResult.replyText, apiResult.usedModel)
+        parseModelText(apiResult.replyText, apiResult.usedModel).copy(
+            usedProvider = apiResult.usedProvider,
+            usedKeyLabel = apiResult.usedKeyLabel,
+            quotaNotices = apiResult.quotaNotices,
+            attempts = apiResult.attempts,
+            promptChars = apiResult.promptChars,
+            screenshotKb = apiResult.screenshotKb
+        )
     }
 
     private const val BROWSER_AGENT_SYSTEM_PROMPT = """
@@ -307,11 +295,11 @@ object ProGeminiClient {
         recentChat: List<BrowserChatEntry>
     ): ProBrowserGeminiResponse = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
-        if (cleanKey.isBlank()) {
+        if (cleanKey.isBlank() && ProSecretsVault.loadGeminiKeys(context).isEmpty()) {
             return@withContext ProBrowserGeminiResponse(
                 ok = false,
                 replyText = "",
-                errorMessage = "مفتاح Gemini API غير موجود.",
+                errorMessage = "لا يوجد مفتاح AI محفوظ. أضف مفتاح Gemini أو ChatGPT أو DeepSeek.",
                 needsKeyReplacement = true
             )
         }
@@ -322,8 +310,8 @@ object ProGeminiClient {
             "ذاكرة العمل المشتركة بين التبويبات:\n" + workingMemory.entries.joinToString("\n") { (k, v) -> "- $k = $v" }
         }
         val vaultBlock = ProBrowserManager.formatVaultAndIdentityForBrowserAi(context, dom.url)
-        val chatBlock = recentChat.takeLast(6).joinToString("\n") { c ->
-            "${c.role}: ${c.text.take(180)}" + (c.executionLog?.let { " [LOG: ${it.take(120)}]" } ?: "")
+        val chatBlock = recentChat.takeLast(5).joinToString("\n") { c ->
+            "${c.role}: ${c.text.take(150)}" + (c.executionLog?.let { " [LOG: ${it.take(110)}]" } ?: "")
         }
 
         val fullPrompt = buildString {
@@ -339,54 +327,42 @@ object ProGeminiClient {
             }
             appendLine()
             appendLine("=== حالة المتصفح والـ DOM الحالي ===")
-            appendLine(dom.formattedForAi.take(18_500))
+            appendLine(dom.formattedForAi.take(13_500))
         }
 
-        val parts = JSONArray().put(JSONObject().put("text", fullPrompt))
-        if (!dom.screenshotBase64.isNullOrBlank()) {
-            parts.put(
-                JSONObject().put(
-                    "inline_data",
-                    JSONObject().apply {
-                        put("mime_type", "image/jpeg")
-                        put("data", dom.screenshotBase64)
-                    }
-                )
-            )
-        }
-
-        val payload = JSONObject().apply {
-            put(
-                "system_instruction",
-                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", BROWSER_AGENT_SYSTEM_PROMPT)))
-            )
-            put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-            put(
-                "generationConfig",
-                JSONObject().apply {
-                    put("temperature", 0.2)
-                    put("maxOutputTokens", 1600)
-                }
-            )
-        }
-
-        val apiResult = callWithKeyAndModelFallback(
+        val apiResult = ProAiProviderRouter.generate(
             context = context,
-            initialKey = cleanKey,
             preferredModel = preferredModel,
-            payload = payload,
-            allowBackupKeys = true
+            systemInstruction = BROWSER_AGENT_SYSTEM_PROMPT,
+            userPrompt = fullPrompt,
+            screenshotBase64 = dom.screenshotBase64,
+            geminiHistory = null,
+            temperature = 0.2,
+            maxOutputTokens = 1400
         )
         if (!apiResult.ok) {
             return@withContext ProBrowserGeminiResponse(
                 ok = false,
                 replyText = "",
                 usedModel = apiResult.usedModel,
+                usedProvider = apiResult.usedProvider,
+                usedKeyLabel = apiResult.usedKeyLabel,
                 errorMessage = apiResult.errorMessage,
-                needsKeyReplacement = apiResult.needsKeyReplacement
+                needsKeyReplacement = apiResult.needsKeyReplacement,
+                quotaNotices = apiResult.quotaNotices,
+                attempts = apiResult.attempts,
+                promptChars = apiResult.promptChars,
+                screenshotKb = apiResult.screenshotKb
             )
         }
-        parseBrowserModelText(apiResult.replyText, apiResult.usedModel)
+        parseBrowserModelText(apiResult.replyText, apiResult.usedModel).copy(
+            usedProvider = apiResult.usedProvider,
+            usedKeyLabel = apiResult.usedKeyLabel,
+            quotaNotices = apiResult.quotaNotices,
+            attempts = apiResult.attempts,
+            promptChars = apiResult.promptChars,
+            screenshotKb = apiResult.screenshotKb
+        )
     }
 
     private fun parseBrowserModelText(raw: String, usedModel: String): ProBrowserGeminiResponse {
@@ -448,281 +424,6 @@ object ProGeminiClient {
             actions = actions,
             usedModel = usedModel
         )
-    }
-
-    private data class InternalCallResult(
-        val ok: Boolean,
-        val replyText: String = "",
-        val usedModel: String = "",
-        val errorMessage: String? = null,
-        val needsKeyReplacement: Boolean = false
-    )
-
-    private fun callWithKeyAndModelFallback(
-        context: Context,
-        initialKey: String,
-        preferredModel: String,
-        payload: JSONObject,
-        allowBackupKeys: Boolean
-    ): InternalCallResult {
-        var currentKey = initialKey
-        val triedKeys = mutableSetOf<String>()
-        var lastResult = InternalCallResult(ok = false, errorMessage = "تعذر الاتصال بـ Gemini")
-
-        while (currentKey.isNotBlank() && triedKeys.add(currentKey)) {
-            val res = executeWithSmartModelFallback(currentKey, preferredModel, payload)
-            if (res.ok) return res
-            lastResult = res
-
-            val err = res.errorMessage.orEmpty()
-            val isQuotaOrAuth = isQuotaOrKeyError(err)
-            if (isQuotaOrAuth && allowBackupKeys) {
-                val nextSlot = ProSecretsVault.markGeminiKeyExhausted(context, currentKey, err)
-                if (nextSlot != null && nextSlot.apiKey !in triedKeys) {
-                    TempDiagnosticsInspector.log("PRO_GEMINI", "Auto-switched to backup Gemini API key (${nextSlot.label})")
-                    currentKey = nextSlot.apiKey
-                    continue
-                }
-            }
-            return res.copy(needsKeyReplacement = isQuotaOrAuth)
-        }
-        return lastResult.copy(needsKeyReplacement = isQuotaOrKeyError(lastResult.errorMessage.orEmpty()))
-    }
-
-    private fun executeWithSmartModelFallback(
-        apiKey: String,
-        preferredModel: String,
-        payload: JSONObject
-    ): InternalCallResult {
-        val tried = mutableSetOf<String>()
-        val queue = ArrayDeque(buildModelOrder(preferredModel))
-        var lastErr = "تعذر الاتصال بـ Gemini"
-        var lastModel = preferredModel
-        var discoveredAdded = false
-
-        while (queue.isNotEmpty()) {
-            val model = queue.removeFirst()
-            if (!tried.add(model)) continue
-            lastModel = model
-
-            // Up to 2 attempts on the same model for transient network/timeout resets
-            var attempt = 0
-            var pair: Pair<Boolean, String> = false to lastErr
-            while (attempt < 2) {
-                attempt++
-                pair = callGenerateContent(apiKey, model, payload)
-                if (pair.first) {
-                    return InternalCallResult(ok = true, replyText = pair.second, usedModel = model)
-                }
-                lastErr = pair.second
-                if (!isTransientNetworkError(lastErr)) break
-                Thread.sleep(650L)
-            }
-
-            if (isQuotaOrKeyError(lastErr)) {
-                val isZeroLimitModel = isZeroLimitModelQuota(lastErr)
-                if (isZeroLimitModel) {
-                    TempDiagnosticsInspector.logWarn(
-                        "PRO_GEMINI",
-                        "Model $model has Free Tier limit: 0 — auto-switching to free-tier models"
-                    )
-                    if (queue.isEmpty() && !discoveredAdded) {
-                        discoveredAdded = true
-                        discoverSupportedModels(apiKey).forEach { m ->
-                            if (m !in tried) queue.addLast(m)
-                        }
-                    }
-                    if (queue.isNotEmpty()) continue
-                } else if (!isInvalidKeyError(lastErr) && tried.size < 3 && queue.isNotEmpty()) {
-                    // Quota may be per-model (e.g., neon vs flash); try fallback free-tier models first
-                    continue
-                }
-                return InternalCallResult(ok = false, usedModel = model, errorMessage = lastErr, needsKeyReplacement = true)
-            }
-
-            if (!shouldRetryAnotherModel(lastErr)) {
-                return InternalCallResult(ok = false, usedModel = model, errorMessage = lastErr)
-            }
-
-            val suggested = extractSuggestedModel(lastErr)
-            if (suggested != null && suggested !in tried) {
-                queue.addFirst(suggested)
-            }
-
-            if (queue.isEmpty() && !discoveredAdded) {
-                discoveredAdded = true
-                discoverSupportedModels(apiKey).forEach { m ->
-                    if (m !in tried) queue.addLast(m)
-                }
-            }
-        }
-        return InternalCallResult(ok = false, usedModel = lastModel, errorMessage = lastErr)
-    }
-
-    private fun isZeroLimitModelQuota(err: String): Boolean {
-        val lower = err.lowercase()
-        return (lower.contains("limit: 0") || lower.contains("limit:0")) &&
-            (lower.contains("free_tier") || lower.contains("(429)") || lower.contains("quota"))
-    }
-
-    private fun isInvalidKeyError(err: String): Boolean {
-        val lower = err.lowercase()
-        return lower.contains("(401)") ||
-            lower.contains("(403)") ||
-            lower.contains("api key not valid") ||
-            lower.contains("api_key_invalid")
-    }
-
-    private fun isQuotaOrKeyError(err: String): Boolean {
-        val lower = err.lowercase()
-        return lower.contains("(429)") ||
-            lower.contains("quota") ||
-            lower.contains("rate limit") ||
-            lower.contains("resource_exhausted") ||
-            lower.contains("exceeded your current quota") ||
-            isInvalidKeyError(err)
-    }
-
-    private fun isTransientNetworkError(err: String): Boolean {
-        val lower = err.lowercase()
-        return lower.contains("timeout") ||
-            lower.contains("unexpected end of stream") ||
-            lower.contains("connection reset") ||
-            lower.contains("broken pipe") ||
-            lower.contains("eof") ||
-            lower.contains("تعذر الاتصال") ||
-            lower.contains("(503)") ||
-            lower.contains("(500)") ||
-            lower.contains("high demand") ||
-            lower.contains("unavailable")
-    }
-
-    private fun shouldRetryAnotherModel(err: String): Boolean {
-        val lower = err.lowercase()
-        return lower.contains("404") ||
-            lower.contains("503") ||
-            lower.contains("500") ||
-            lower.contains("high demand") ||
-            lower.contains("overloaded") ||
-            lower.contains("not found") ||
-            lower.contains("not supported") ||
-            lower.contains("deprecated") ||
-            lower.contains("no longer available") ||
-            isTransientNetworkError(err)
-    }
-
-    private fun extractSuggestedModel(err: String): String? {
-        return Regex("models/([a-zA-Z0-9._-]+)").findAll(err)
-            .map { it.groupValues[1] }
-            .lastOrNull { !it.contains("gemini-2.5") && !it.contains("gemini-1.5") && !it.contains("gemini-2.0") }
-    }
-
-    private fun discoverSupportedModels(apiKey: String): List<String> {
-        return runCatching {
-            val conn = (URL("https://generativelanguage.googleapis.com/v1beta/models").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 12_000
-                readTimeout = 18_000
-                setRequestProperty("Connection", "close")
-                setRequestProperty("x-goog-api-key", apiKey)
-            }
-            val code = conn.responseCode
-            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            conn.disconnect()
-            if (code !in 200..299) return@runCatching emptyList()
-
-            val arr = JSONObject(body).optJSONArray("models") ?: return@runCatching emptyList()
-            val found = mutableListOf<String>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val name = obj.optString("name", "").removePrefix("models/")
-                val methods = obj.optJSONArray("supportedGenerationMethods")?.toString().orEmpty()
-                if (name.contains("gemini") && methods.contains("generateContent") && !name.contains("tts") && !name.contains("image")) {
-                    found.add(name)
-                }
-            }
-            found.sortedByDescending {
-                when {
-                    it.contains("3.8-flash") -> 50
-                    it.contains("3.5-flash-lite") -> 45
-                    it.contains("4-hydrogen") -> 40
-                    it.contains("flash") -> 30
-                    else -> 10
-                }
-            }
-        }.getOrElse { emptyList() }
-    }
-
-    private fun buildModelOrder(preferred: String): List<String> {
-        val cleanPref = preferred.trim().ifBlank { ProAiStorage.DEFAULT_MODEL }
-        return listOf(
-            cleanPref,
-            "gemini-3.8-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-4-hydrogen"
-        ).distinct()
-    }
-
-    private fun callGenerateContent(
-        apiKey: String,
-        model: String,
-        payload: JSONObject
-    ): Pair<Boolean, String> {
-        return runCatching {
-            val endpoint = "$BASE_URL/$model:generateContent"
-            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 25_000
-                readTimeout = 60_000
-                doOutput = true
-                useCaches = false
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("Connection", "close")
-                setRequestProperty("x-goog-api-key", apiKey)
-            }
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                writer.write(payload.toString())
-                writer.flush()
-            }
-
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            conn.disconnect()
-
-            if (code !in 200..299) {
-                val errMsg = runCatching {
-                    JSONObject(body).optJSONObject("error")?.optString("message")
-                }.getOrNull().orEmpty().ifBlank { "HTTP $code" }
-                TempDiagnosticsInspector.logWarn("PRO_GEMINI", "API error ($model): HTTP $code - $errMsg")
-                return@runCatching false to "($code) $errMsg"
-            }
-
-            val root = JSONObject(body)
-            val candidates = root.optJSONArray("candidates")
-            val first = candidates?.optJSONObject(0)
-            val parts = first?.optJSONObject("content")?.optJSONArray("parts")
-            val text = buildString {
-                if (parts != null) {
-                    for (i in 0 until parts.length()) {
-                        val t = parts.optJSONObject(i)?.optString("text").orEmpty()
-                        if (t.isNotBlank()) {
-                            if (isNotEmpty()) append('\n')
-                            append(t)
-                        }
-                    }
-                }
-            }.trim()
-
-            if (text.isBlank()) {
-                return@runCatching false to "لم يُرجع النموذج نصاً (ربما تم حظر الرد أو انتهت الحصة)."
-            }
-            true to text
-        }.getOrElse { err ->
-            TempDiagnosticsInspector.logError("PRO_GEMINI", "Network call failed ($model)", err)
-            false to "تعذر الاتصال: ${err.message ?: "خطأ شبكة"}"
-        }
     }
 
     private fun parseModelText(raw: String, model: String): ProGeminiResponse {

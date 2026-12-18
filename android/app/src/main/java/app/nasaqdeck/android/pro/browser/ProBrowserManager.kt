@@ -47,7 +47,8 @@ data class BrowserTabInfo(
     val canGoForward: Boolean = false,
     val desktopMode: Boolean = false,
     val consoleErrorCount: Int = 0,
-    val lastHttpError: String? = null
+    val lastHttpError: String? = null,
+    val isGoogleBlocked: Boolean = false
 )
 
 data class BrowserAction(
@@ -138,9 +139,37 @@ object ProBrowserManager {
     private const val PREF_BROWSER = "nasaq_pro_browser_prefs_v1"
     private const val KEY_DEFAULT_IDENTITY_ID = "default_identity_secret_id"
     private const val DESKTOP_UA =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
     private const val MOBILE_UA =
-        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
+
+    fun isGoogleSignInRejectedUrl(url: String?): Boolean {
+        val lower = url.orEmpty().lowercase()
+        return lower.contains("accounts.google.com/v3/signin/rejected") ||
+            lower.contains("accounts.google.com/signin/rejected") ||
+            lower.contains("/signin/rejected")
+    }
+
+    fun openInExternalChrome(context: Context, url: String) {
+        val target = normalizeUrlOrSearch(url)
+        val uri = android.net.Uri.parse(target)
+        val chromeIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri).apply {
+            setPackage("com.android.chrome")
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launched = runCatching {
+            context.startActivity(chromeIntent)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            runCatching {
+                context.startActivity(
+                    android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
 
     private class ManagedTab(
         val id: String,
@@ -419,22 +448,25 @@ object ProBrowserManager {
                     canGoBack = view?.canGoBack() ?: false,
                     canGoForward = view?.canGoForward() ?: false,
                     consoleErrorCount = 0,
-                    lastHttpError = null
+                    lastHttpError = null,
+                    isGoogleBlocked = isGoogleSignInRejectedUrl(u)
                 )
                 emitTabs()
                 view?.evaluateJavascript(ProBrowserDomScript.INSTALL_HOOKS_JS, null)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                val u = url.orEmpty().ifBlank { tab.info.url }
                 CookieManager.getInstance().flush()
                 view?.evaluateJavascript(ProBrowserDomScript.INSTALL_HOOKS_JS, null)
                 tab.info = tab.info.copy(
-                    url = url.orEmpty().ifBlank { tab.info.url },
+                    url = u,
                     title = view?.title?.takeIf { it.isNotBlank() } ?: tab.info.title,
                     isLoading = false,
                     progress = 100,
                     canGoBack = view?.canGoBack() ?: false,
-                    canGoForward = view?.canGoForward() ?: false
+                    canGoForward = view?.canGoForward() ?: false,
+                    isGoogleBlocked = isGoogleSignInRejectedUrl(u)
                 )
                 emitTabs()
             }
@@ -699,7 +731,7 @@ object ProBrowserManager {
             val h = wv.height
             if (w < 80 || h < 80) return@withContext null
             runCatching {
-                val scale = minOf(1f, 720f / w.toFloat())
+                val scale = minOf(1f, 576f / w.toFloat())
                 val bw = (w * scale).toInt().coerceAtLeast(1)
                 val bh = (h * scale).toInt().coerceAtLeast(1)
                 val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
@@ -707,7 +739,7 @@ object ProBrowserManager {
                 canvas.scale(scale, scale)
                 wv.draw(canvas)
                 val bos = ByteArrayOutputStream()
-                bmp.compress(Bitmap.CompressFormat.JPEG, 60, bos)
+                bmp.compress(Bitmap.CompressFormat.JPEG, 50, bos)
                 bmp.recycle()
                 Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
             }.getOrNull()
@@ -797,7 +829,7 @@ object ProBrowserManager {
             "click" -> {
                 val elId = action.elId ?: -1
                 if (elId <= 0) return BrowserActionExecResult(false, "MISSING_EL_ID", "JS_CLICK")
-                val raw = evalJs(targetTabId, ProBrowserDomScript.clickElementJs(elId))
+                val raw = evalJs(targetTabId, ProBrowserDomScript.clickElementJs(elId, action.label))
                 val obj = runCatching { JSONObject(unquoteJsString(raw)) }.getOrElse { JSONObject() }
                 val ok = obj.optBoolean("ok", false)
                 delay(if (ok) 650L else 120L)

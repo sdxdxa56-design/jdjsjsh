@@ -12,6 +12,7 @@ object ProBrowserDomScript {
 
     val INSTALL_HOOKS_JS = """
         (function() {
+            try { Object.defineProperty(navigator, 'webdriver', { get: function() { return undefined; } }); } catch (_) {}
             if (window.__nasaqHooksInstalled) return;
             window.__nasaqHooksInstalled = true;
             window.__nasaqErrors = window.__nasaqErrors || [];
@@ -139,7 +140,12 @@ object ProBrowserDomScript {
                     return lbl;
                 }
 
-                // Clear old temporary ids on detached nodes isn't necessary; reassign sequentially
+                // Clear stale temporary ids so dynamic SPA re-renders never collide
+                try {
+                    document.querySelectorAll('[data-nasaq-id]').forEach(function(oldEl) {
+                        oldEl.removeAttribute('data-nasaq-id');
+                    });
+                } catch (_) {}
                 var selectors = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="checkbox"],[role="option"],[contenteditable="true"],[data-testid]';
                 var rawEls = document.querySelectorAll(selectors);
                 var items = [];
@@ -254,9 +260,32 @@ object ProBrowserDomScript {
         })();
     """.trimIndent()
 
-    fun clickElementJs(elId: Int): String = """
+    fun clickElementJs(elId: Int, fallbackLabel: String = ""): String {
+        val quotedLabel = JSONObject.quote(fallbackLabel.trim())
+        return """
         (function() {
             var el = document.querySelector('[data-nasaq-id="$elId"]');
+            var methodUsed = 'JS_CLICK';
+            if (!el) {
+                var fb = ($quotedLabel || '').toLowerCase().trim();
+                if (fb.length >= 2) {
+                    var cands = document.querySelectorAll('button,a,[role="button"],input[type=submit],[role="tab"],[role="menuitem"]');
+                    var best = null;
+                    for (var i = 0; i < cands.length; i++) {
+                        var c = cands[i];
+                        var r0 = c.getBoundingClientRect();
+                        if (r0.width < 4 || r0.height < 4) continue;
+                        var t = ((c.innerText || c.value || c.getAttribute('aria-label') || c.getAttribute('name') || '') + '').replace(/\s+/g, ' ').trim().toLowerCase();
+                        if (!t) continue;
+                        if (t === fb) { best = c; break; }
+                        if (!best && (t.indexOf(fb) !== -1 || fb.indexOf(t) !== -1)) { best = c; }
+                    }
+                    if (best) {
+                        el = best;
+                        methodUsed = 'FALLBACK_TEXT_CLICK';
+                    }
+                }
+            }
             if (!el) return JSON.stringify({ ok: false, reason: 'ELEMENT_NOT_FOUND', method: 'DOM_QUERY' });
             if (el.disabled || el.getAttribute('aria-disabled') === 'true') {
                 return JSON.stringify({ ok: false, reason: 'ELEMENT_DISABLED', method: 'CHECK' });
@@ -272,12 +301,13 @@ object ProBrowserDomScript {
                     el.dispatchEvent(new Ev(evName, { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy }));
                 });
                 el.click();
-                return JSON.stringify({ ok: true, reason: 'OK', method: 'JS_CLICK', tag: el.tagName, label: label, x: Math.round(cx), y: Math.round(cy) });
+                return JSON.stringify({ ok: true, reason: 'OK', method: methodUsed, tag: el.tagName, label: label, x: Math.round(cx), y: Math.round(cy) });
             } catch (e) {
-                return JSON.stringify({ ok: false, reason: 'CLICK_ERROR', method: 'JS_CLICK', details: String(e) });
+                return JSON.stringify({ ok: false, reason: 'CLICK_ERROR', method: methodUsed, details: String(e) });
             }
         })();
-    """.trimIndent()
+        """.trimIndent()
+    }
 
     fun fillElementJs(elId: Int, rawValue: String, submit: Boolean): String {
         val quoted = JSONObject.quote(rawValue)

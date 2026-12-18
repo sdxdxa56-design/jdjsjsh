@@ -42,13 +42,68 @@ data class SecretEntry(
     }
 }
 
+data class ModelQuotaEntry(
+    val status: String, // OK, EXHAUSTED, ZERO_LIMIT, OVERLOADED, INVALID_KEY
+    val reason: String = "",
+    val resetAtMs: Long = 0L,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
 data class GeminiApiKeySlot(
     val id: String = UUID.randomUUID().toString(),
     val label: String,
     val apiKey: String,
+    val provider: String = PROVIDER_GEMINI, // gemini, openai, deepseek, groq, openrouter, custom
+    val baseUrl: String = "",
+    val customModel: String = "",
     val exhausted: Boolean = false,
-    val lastError: String? = null
-)
+    val lastError: String? = null,
+    val modelQuotas: Map<String, ModelQuotaEntry> = emptyMap()
+) {
+    companion object {
+        const val PROVIDER_GEMINI = "gemini"
+        const val PROVIDER_OPENAI = "openai"
+        const val PROVIDER_DEEPSEEK = "deepseek"
+        const val PROVIDER_GROQ = "groq"
+        const val PROVIDER_OPENROUTER = "openrouter"
+        const val PROVIDER_CUSTOM = "custom"
+
+        fun providerDisplayName(p: String): String = when (p.lowercase()) {
+            PROVIDER_OPENAI -> "ChatGPT / OpenAI"
+            PROVIDER_DEEPSEEK -> "DeepSeek"
+            PROVIDER_GROQ -> "Groq"
+            PROVIDER_OPENROUTER -> "OpenRouter"
+            PROVIDER_CUSTOM -> "مخصص (OpenAI API)"
+            else -> "Gemini"
+        }
+
+        fun defaultModelsForProvider(p: String): List<String> = when (p.lowercase()) {
+            PROVIDER_OPENAI -> listOf("gpt-4o-mini", "gpt-4.1-mini", "gpt-4o")
+            PROVIDER_DEEPSEEK -> listOf("deepseek-chat", "deepseek-reasoner")
+            PROVIDER_GROQ -> listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant")
+            PROVIDER_OPENROUTER -> listOf(
+                "google/gemini-2.5-flash",
+                "deepseek/deepseek-chat",
+                "openai/gpt-4o-mini",
+                "meta-llama/llama-3.3-70b-instruct:free"
+            )
+            PROVIDER_CUSTOM -> emptyList()
+            else -> listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-neon")
+        }
+
+        fun detectProviderFromKey(rawKey: String): String {
+            val k = rawKey.trim()
+            return when {
+                k.startsWith("AIza") || k.startsWith("AQ.") -> PROVIDER_GEMINI
+                k.startsWith("gsk_") -> PROVIDER_GROQ
+                k.startsWith("sk-or-") -> PROVIDER_OPENROUTER
+                k.startsWith("sk-proj-") -> PROVIDER_OPENAI
+                k.startsWith("sk-") -> PROVIDER_OPENAI
+                else -> PROVIDER_GEMINI
+            }
+        }
+    }
+}
 
 object ProSecretsVault {
     private const val PREF_NAME = "nasaq_pro_secrets_vault_v1"
@@ -373,12 +428,32 @@ object ProSecretsVault {
                 val arr = JSONArray(raw)
                 (0 until arr.length()).map { i ->
                     val o = arr.getJSONObject(i)
+                    val apiKey = o.optString("apiKey", "").trim()
+                    val qObj = o.optJSONObject("modelQuotas")
+                    val qMap = LinkedHashMap<String, ModelQuotaEntry>()
+                    if (qObj != null) {
+                        val keys = qObj.keys()
+                        while (keys.hasNext()) {
+                            val mk = keys.next()
+                            val mo = qObj.optJSONObject(mk) ?: continue
+                            qMap[mk] = ModelQuotaEntry(
+                                status = mo.optString("status", "OK"),
+                                reason = mo.optString("reason", ""),
+                                resetAtMs = mo.optLong("resetAtMs", 0L),
+                                updatedAtMs = mo.optLong("updatedAtMs", 0L)
+                            )
+                        }
+                    }
                     GeminiApiKeySlot(
                         id = o.optString("id", UUID.randomUUID().toString()),
                         label = o.optString("label", "مفتاح ${i + 1}"),
-                        apiKey = o.optString("apiKey", "").trim(),
+                        apiKey = apiKey,
+                        provider = o.optString("provider", "").ifBlank { GeminiApiKeySlot.detectProviderFromKey(apiKey) },
+                        baseUrl = o.optString("baseUrl", ""),
+                        customModel = o.optString("customModel", ""),
                         exhausted = o.optBoolean("exhausted", false),
-                        lastError = o.optString("lastError", "").takeIf { it.isNotBlank() }
+                        lastError = o.optString("lastError", "").takeIf { it.isNotBlank() },
+                        modelQuotas = qMap
                     )
                 }.filter { it.apiKey.isNotBlank() }
             }.getOrElse { emptyList() }
@@ -387,7 +462,11 @@ object ProSecretsVault {
         // Ensure legacy single key from ProAiStorage is migrated into slot 1 automatically
         val legacyKey = ProAiStorage.getLegacyRawApiKey(context)
         if (parsed.isEmpty() && legacyKey.isNotBlank()) {
-            val slot = GeminiApiKeySlot(label = "المفتاح الأساسي", apiKey = legacyKey)
+            val slot = GeminiApiKeySlot(
+                label = "المفتاح الأساسي",
+                apiKey = legacyKey,
+                provider = GeminiApiKeySlot.detectProviderFromKey(legacyKey)
+            )
             saveGeminiKeys(context, listOf(slot), slot.id)
             return listOf(slot)
         }
@@ -398,13 +477,29 @@ object ProSecretsVault {
     fun saveGeminiKeys(context: Context, slots: List<GeminiApiKeySlot>, activeId: String? = null) {
         val arr = JSONArray()
         slots.forEach { s ->
+            val qObj = JSONObject()
+            s.modelQuotas.forEach { (mk, q) ->
+                qObj.put(
+                    mk,
+                    JSONObject().apply {
+                        put("status", q.status)
+                        put("reason", q.reason.take(140))
+                        put("resetAtMs", q.resetAtMs)
+                        put("updatedAtMs", q.updatedAtMs)
+                    }
+                )
+            }
             arr.put(
                 JSONObject().apply {
                     put("id", s.id)
                     put("label", s.label)
                     put("apiKey", s.apiKey.trim())
+                    put("provider", s.provider.ifBlank { GeminiApiKeySlot.detectProviderFromKey(s.apiKey) })
+                    if (s.baseUrl.isNotBlank()) put("baseUrl", s.baseUrl.trim())
+                    if (s.customModel.isNotBlank()) put("customModel", s.customModel.trim())
                     put("exhausted", s.exhausted)
                     if (s.lastError != null) put("lastError", s.lastError)
+                    put("modelQuotas", qObj)
                 }
             )
         }
@@ -432,21 +527,39 @@ object ProSecretsVault {
     }
 
     @Synchronized
-    fun addOrActivateGeminiKey(context: Context, rawKey: String, customLabel: String = ""): GeminiApiKeySlot {
+    fun addOrActivateGeminiKey(
+        context: Context,
+        rawKey: String,
+        customLabel: String = "",
+        provider: String? = null,
+        baseUrl: String = "",
+        customModel: String = ""
+    ): GeminiApiKeySlot {
         val clean = rawKey.trim()
+        val resolvedProvider = provider?.takeIf { it.isNotBlank() } ?: GeminiApiKeySlot.detectProviderFromKey(clean)
         val slots = loadGeminiKeys(context).toMutableList()
         val existingIdx = slots.indexOfFirst { it.apiKey == clean }
         val target = if (existingIdx >= 0) {
             val updated = slots[existingIdx].copy(
                 label = customLabel.takeIf { it.isNotBlank() } ?: slots[existingIdx].label,
+                provider = resolvedProvider,
+                baseUrl = baseUrl.trim().ifBlank { slots[existingIdx].baseUrl },
+                customModel = customModel.trim().ifBlank { slots[existingIdx].customModel },
                 exhausted = false,
                 lastError = null
             )
             slots[existingIdx] = updated
             updated
         } else {
-            val label = customLabel.takeIf { it.isNotBlank() } ?: "مفتاح Gemini #${slots.size + 1}"
-            val created = GeminiApiKeySlot(label = label, apiKey = clean)
+            val pName = GeminiApiKeySlot.providerDisplayName(resolvedProvider)
+            val label = customLabel.takeIf { it.isNotBlank() } ?: "$pName #${slots.size + 1}"
+            val created = GeminiApiKeySlot(
+                label = label,
+                apiKey = clean,
+                provider = resolvedProvider,
+                baseUrl = baseUrl.trim(),
+                customModel = customModel.trim()
+            )
             slots.add(0, created)
             created
         }
@@ -463,6 +576,45 @@ object ProSecretsVault {
     }
 
     @Synchronized
+    fun markModelQuota(
+        context: Context,
+        slotId: String,
+        modelId: String,
+        status: String,
+        reason: String,
+        resetAtMs: Long = 0L
+    ) {
+        val now = System.currentTimeMillis()
+        val slots = loadGeminiKeys(context).map { slot ->
+            if (slot.id != slotId) slot
+            else {
+                val nextQ = LinkedHashMap(slot.modelQuotas)
+                nextQ[modelId] = ModelQuotaEntry(
+                    status = status,
+                    reason = reason.take(140),
+                    resetAtMs = resetAtMs,
+                    updatedAtMs = now
+                )
+                val keyDead = status == "INVALID_KEY"
+                val knownModels = GeminiApiKeySlot.defaultModelsForProvider(slot.provider).ifEmpty {
+                    listOfNotNull(slot.customModel.takeIf { it.isNotBlank() })
+                }
+                val allExhausted = knownModels.isNotEmpty() && knownModels.all { m ->
+                    val q = nextQ[m]
+                    q != null && (q.status == "EXHAUSTED" || q.status == "ZERO_LIMIT") &&
+                        (q.resetAtMs == 0L || q.resetAtMs > now)
+                }
+                slot.copy(
+                    modelQuotas = nextQ,
+                    exhausted = keyDead || allExhausted,
+                    lastError = if (status == "OK") null else "[$modelId] $status: ${reason.take(90)}"
+                )
+            }
+        }
+        saveGeminiKeys(context, slots)
+    }
+
+    @Synchronized
     fun markGeminiKeyExhausted(context: Context, apiKey: String, reason: String): GeminiApiKeySlot? {
         val slots = loadGeminiKeys(context).map {
             if (it.apiKey == apiKey) it.copy(exhausted = true, lastError = reason.take(120)) else it
@@ -470,6 +622,89 @@ object ProSecretsVault {
         val nextHealthy = slots.firstOrNull { !it.exhausted && it.apiKey != apiKey }
         saveGeminiKeys(context, slots, nextHealthy?.id)
         return nextHealthy
+    }
+
+    @Synchronized
+    fun resetAllQuotas(context: Context) {
+        val slots = loadGeminiKeys(context).map {
+            it.copy(exhausted = false, lastError = null, modelQuotas = emptyMap())
+        }
+        saveGeminiKeys(context, slots)
+    }
+
+    @Synchronized
+    fun resetKeyQuotas(context: Context, slotId: String) {
+        val slots = loadGeminiKeys(context).map {
+            if (it.id == slotId) it.copy(exhausted = false, lastError = null, modelQuotas = emptyMap()) else it
+        }
+        saveGeminiKeys(context, slots)
+    }
+
+    fun isModelCurrentlyBlocked(slot: GeminiApiKeySlot, modelId: String): Boolean {
+        val q = slot.modelQuotas[modelId] ?: return false
+        val now = System.currentTimeMillis()
+        if (q.status == "OK") return false
+        if (q.status == "INVALID_KEY") return true
+        if (q.status == "ZERO_LIMIT") return true
+        if (q.status == "EXHAUSTED") return q.resetAtMs == 0L || q.resetAtMs > now
+        if (q.status == "OVERLOADED") return q.resetAtMs > now
+        return false
+    }
+
+    fun formatRemainingTime(resetAtMs: Long): String {
+        val diff = resetAtMs - System.currentTimeMillis()
+        if (diff <= 0L) return ""
+        val totalMin = diff / 60_000L
+        val h = totalMin / 60L
+        val m = totalMin % 60L
+        val s = (diff % 60_000L) / 1000L
+        return when {
+            h > 0 -> "${h}س ${m}د"
+            m > 0 -> "${m}د ${s}ث"
+            else -> "${s}ث"
+        }
+    }
+
+    fun parseRetryAfterMs(errorMsg: String): Long {
+        val now = System.currentTimeMillis()
+        val m = Regex("retry\\s+in\\s+(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+(?:\\.\\d+)?)s)?", RegexOption.IGNORE_CASE)
+            .find(errorMsg)
+        if (m != null) {
+            val h = m.groupValues[1].toLongOrNull() ?: 0L
+            val min = m.groupValues[2].toLongOrNull() ?: 0L
+            val sec = m.groupValues[3].toDoubleOrNull()?.toLong() ?: 0L
+            val totalMs = ((h * 3600L) + (min * 60L) + sec) * 1000L
+            if (totalMs > 0L) return now + totalMs
+        }
+        return if (errorMsg.lowercase().contains("per day") || errorMsg.lowercase().contains("free_tier_requests")) {
+            now + 6 * 3600_000L
+        } else {
+            now + 120_000L
+        }
+    }
+
+    fun formatQuotaMatrixReport(context: Context): String {
+        val slots = loadGeminiKeys(context)
+        if (slots.isEmpty()) return "Key/Model Quota Matrix: (no API keys saved)"
+        return buildString {
+            appendLine("=== AI Keys & Per-Model Quota Matrix ===")
+            slots.forEach { slot ->
+                val pName = GeminiApiKeySlot.providerDisplayName(slot.provider)
+                val masked = slot.apiKey.take(6) + "***" + slot.apiKey.takeLast(3)
+                appendLine("- [${pName}] ${slot.label} ($masked) exhausted=${slot.exhausted}")
+                val models = (GeminiApiKeySlot.defaultModelsForProvider(slot.provider) +
+                    listOfNotNull(slot.customModel.takeIf { it.isNotBlank() }) +
+                    slot.modelQuotas.keys).distinct()
+                models.forEach { mod ->
+                    val q = slot.modelQuotas[mod]
+                    val state = if (q == null) "UNTESTED" else {
+                        val rem = if (q.resetAtMs > System.currentTimeMillis()) " (reset in ${formatRemainingTime(q.resetAtMs)})" else ""
+                        "${q.status}$rem${if (q.reason.isNotBlank() && q.status != "OK") " | ${q.reason.take(70)}" else ""}"
+                    }
+                    appendLine("    • $mod -> $state")
+                }
+            }
+        }
     }
 
     @Synchronized

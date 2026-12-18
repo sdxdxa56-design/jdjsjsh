@@ -3,7 +3,9 @@ package app.nasaqdeck.android.pro.browser
 import android.content.Context
 import android.os.Build
 import app.nasaqdeck.android.BuildConfig
+import app.nasaqdeck.android.pro.AiAttemptTrace
 import app.nasaqdeck.android.pro.ProAiTraceRecorder
+import app.nasaqdeck.android.pro.ProSecretsVault
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -96,7 +98,12 @@ object ProBrowserTraceRecorder {
         modelUsed: String,
         consoleErrors: List<String>,
         httpError: String?,
-        replyText: String
+        replyText: String,
+        usedProvider: String = "",
+        usedKeyLabel: String = "",
+        promptChars: Int = 0,
+        screenshotKb: Int = 0,
+        attempts: List<AiAttemptTrace> = emptyList()
     ) {
         if (runId.isNullOrBlank()) return
         mutateRun(context, runId) { run ->
@@ -110,16 +117,34 @@ object ProBrowserTraceRecorder {
             st.put("aiLatencyMs", aiLatencyMs)
             st.put("elements", elementCount)
             st.put("shot", hasScreenshot)
+            st.put("shotKb", screenshotKb)
+            st.put("promptChars", promptChars)
             st.put("domHash", domHash.take(10))
             st.put("model", modelUsed)
+            if (usedProvider.isNotBlank()) st.put("provider", usedProvider)
+            if (usedKeyLabel.isNotBlank()) st.put("keyLabel", usedKeyLabel.take(36))
             st.put("consoleErrors", consoleErrors.size)
             st.put("reply", ProAiTraceRecorder.maskSensitive(replyText).take(160))
             if (!httpError.isNullOrBlank()) st.put("httpError", httpError.take(90))
+            if (attempts.isNotEmpty()) {
+                val wf = JSONArray()
+                attempts.forEach { a ->
+                    wf.put("${a.provider}/${a.keyLabel.take(14)}/${a.model}:${a.outcome}(${a.httpCode}) ${a.latencyMs}ms${if (a.note.isNotBlank()) " [${a.note.take(45)}]" else ""}")
+                }
+                st.put("waterfall", wf)
+            }
             while (steps.length() > MAX_STEPS) steps.remove(0)
 
             val anomalies = run.optJSONArray("anomalies") ?: JSONArray().also { run.put("anomalies", it) }
             if (domScanMs >= SLOW_DOM_MS) anomalies.put("S$step SLOW_DOM (${domScanMs}ms) on ${url.take(55)}")
             if (aiLatencyMs >= SLOW_AI_MS) anomalies.put("S$step SLOW_AI (${aiLatencyMs}ms, model=$modelUsed)")
+            if (promptChars > 16_000 || screenshotKb > 90) {
+                anomalies.put("S$step PAYLOAD_HUGE (prompt=${promptChars}c, shot=${screenshotKb}KB)")
+            }
+            val count503 = attempts.count { it.outcome == "OVERLOADED_503" }
+            if (count503 >= 2) anomalies.put("S$step MODEL_503_STORM ($count503 overloaded models)")
+            if (attempts.any { it.outcome == "TIMEOUT" }) anomalies.put("S$step AI_TIMEOUT encountered")
+            if (url.lowercase().contains("/signin/rejected")) anomalies.put("S$step GOOGLE_WEBVIEW_BLOCK")
             if (!httpError.isNullOrBlank()) anomalies.put("S$step HTTP_ERROR: $httpError")
             if (consoleErrors.isNotEmpty()) {
                 anomalies.put("S$step CONSOLE_ERR(${consoleErrors.size}): ${ProAiTraceRecorder.maskSensitive(consoleErrors.last()).take(90)}")
@@ -286,10 +311,50 @@ object ProBrowserTraceRecorder {
                     "failed=${stats.failedActions} anomalies=${stats.anomalyCount} consoleErrs=${stats.consoleErrorCount} " +
                     "avgDom=${stats.avgDomScanMs}ms avgAi=${stats.avgAiLatencyMs}ms"
             )
+            appendLine()
+            append(ProSecretsVault.formatQuotaMatrixReport(context))
             if (runs.length() == 0) {
                 appendLine("(لا توجد جلسات مسجلة في المتصفح الذكي بعد.)")
                 return@buildString
             }
+
+            // Compute top slow steps and top failure reasons across recent runs
+            val slowList = mutableListOf<Pair<Long, String>>()
+            val failCounts = HashMap<String, Int>()
+            for (i in 0 until minOf(runs.length(), maxRuns)) {
+                val r = runs.optJSONObject(i) ?: continue
+                val rid = r.optString("id")
+                val steps = r.optJSONArray("steps") ?: JSONArray()
+                for (s in 0 until steps.length()) {
+                    val st = steps.optJSONObject(s) ?: continue
+                    val aiMs = st.optLong("aiLatencyMs", 0L)
+                    if (aiMs > 0L) {
+                        slowList.add(aiMs to "$rid S${st.optInt("step")} (${st.optString("model")}) prompt=${st.optInt("promptChars")}c shot=${st.optInt("shotKb")}KB")
+                    }
+                    val exec = st.optJSONArray("exec") ?: continue
+                    for (e in 0 until exec.length()) {
+                        val ev = exec.optJSONObject(e) ?: continue
+                        if (!ev.optBoolean("ok", true)) {
+                            val key = "${ev.optString("type")}:${ev.optString("reason")}"
+                            failCounts[key] = (failCounts[key] ?: 0) + 1
+                        }
+                    }
+                }
+            }
+            if (slowList.isNotEmpty()) {
+                appendLine()
+                appendLine("Top Slowest Steps:")
+                slowList.sortedByDescending { it.first }.take(4).forEach { (ms, desc) ->
+                    appendLine("  • ${ms}ms — $desc")
+                }
+            }
+            if (failCounts.isNotEmpty()) {
+                appendLine("Top Failure Reasons:")
+                failCounts.entries.sortedByDescending { it.value }.take(5).forEach { (k, v) ->
+                    appendLine("  • $k x$v")
+                }
+            }
+
             for (i in 0 until minOf(runs.length(), maxRuns)) {
                 val r = runs.optJSONObject(i) ?: continue
                 appendLine()
@@ -306,14 +371,21 @@ object ProBrowserTraceRecorder {
                 val steps = r.optJSONArray("steps") ?: JSONArray()
                 for (s in 0 until steps.length()) {
                     val st = steps.optJSONObject(s) ?: continue
+                    val provTag = st.optString("provider").takeIf { it.isNotBlank() }?.let { "$it/" }.orEmpty()
+                    val keyTag = st.optString("keyLabel").takeIf { it.isNotBlank() }?.let { "($it)" }.orEmpty()
                     appendLine(
                         "  [Step ${st.optInt("step")}] ${st.optString("time")} tab=${st.optString("tabId")} " +
                             "dom=${st.optLong("domScanMs")}ms ai=${st.optLong("aiLatencyMs")}ms " +
-                            "els=${st.optInt("elements")} shot=${st.optBoolean("shot")} " +
-                            "model=${st.optString("model")} hash=${st.optString("domHash")} cerr=${st.optInt("consoleErrors")}"
+                            "els=${st.optInt("elements")} prompt=${st.optInt("promptChars")}c shot=${st.optInt("shotKb")}KB " +
+                            "model=${provTag}${st.optString("model")}$keyTag hash=${st.optString("domHash")} cerr=${st.optInt("consoleErrors")}"
                     )
                     appendLine("    URL: ${st.optString("url")}")
                     if (st.optString("httpError").isNotBlank()) appendLine("    HTTP_ERR: ${st.optString("httpError")}")
+                    val wf = st.optJSONArray("waterfall")
+                    if (wf != null && wf.length() > 0) {
+                        appendLine("    Waterfall:")
+                        for (w in 0 until wf.length()) appendLine("      > ${wf.optString(w)}")
+                    }
                     if (st.optString("reply").isNotBlank()) appendLine("    AI: ${st.optString("reply")}")
                     val exec = st.optJSONArray("exec") ?: JSONArray()
                     for (e in 0 until exec.length()) {
