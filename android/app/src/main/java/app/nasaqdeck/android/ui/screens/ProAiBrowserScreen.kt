@@ -11,6 +11,7 @@ import android.widget.FrameLayout
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import app.nasaqdeck.android.pro.ProHumanityInspector
 import app.nasaqdeck.android.pro.ProSecretsVault
 import app.nasaqdeck.android.pro.SecretEntry
 import app.nasaqdeck.android.pro.browser.BrowserAgentRunStatus
@@ -85,11 +87,13 @@ fun ProAiBrowserScreen() {
 
     // Trace Inspector state
     var traceStats by remember { mutableStateOf(ProBrowserTraceRecorder.getStats(context)) }
+    var humanityMetrics by remember { mutableStateOf(ProHumanityInspector.analyze(context)) }
     var showTracePreview by remember { mutableStateOf(false) }
 
     // Auto-refresh trace KPIs when agent status/step changes
     LaunchedEffect(agentState.currentStep, agentState.status) {
         traceStats = ProBrowserTraceRecorder.getStats(context)
+        humanityMetrics = ProHumanityInspector.analyze(context)
         if (panelTab == 1) secrets = ProSecretsVault.loadSecrets(context)
     }
 
@@ -651,27 +655,91 @@ fun ProAiBrowserScreen() {
                                         }
                                     }
                                     item {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                                Button(
-                                                    onClick = {
-                                                        traceStats = ProBrowserTraceRecorder.getStats(context)
-                                                        copyText("التقرير الشامل للمتصفح والحصص", ProBrowserTraceRecorder.formatReport(context))
-                                                    },
-                                                    modifier = Modifier.weight(1.4f),
-                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED))
+                                        Surface(
+                                            color = Color(0xFF0A1624),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, Color(0xFF1E3A5F)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp))
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Text("نسخ التقرير الشامل", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                    Text(
+                                                        "فاحص الإنساني (مقارنة بالأداء البشري)",
+                                                        fontSize = 11.4.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color(0xFF38BDF8)
+                                                    )
+                                                    Text(
+                                                        if (humanityMetrics.hasData) "${humanityMetrics.overallScore}/100" else "—",
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = when {
+                                                            !humanityMetrics.hasData -> NasaqMuted
+                                                            humanityMetrics.overallScore >= 80 -> Color(0xFF34D399)
+                                                            humanityMetrics.overallScore >= 60 -> Color(0xFFFBBF24)
+                                                            else -> Color(0xFFF87171)
+                                                        }
+                                                    )
                                                 }
+                                                Text(humanityMetrics.gradeLabel, fontSize = 10.2.sp, color = Color(0xFFCBD5E1))
+                                                if (humanityMetrics.hasData) {
+                                                    Text(
+                                                        "تراجعات: ${humanityMetrics.backtrackCount} · تكرار: ${humanityMetrics.repeatedActionCount} · مهدرة: ${humanityMetrics.wastedActionCount} · ${"%.2f".format(humanityMetrics.batchingRatio)} حركة/خطوة",
+                                                        fontSize = 10.sp,
+                                                        color = Color(0xFF93C5FD)
+                                                    )
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        humanityMetrics = ProHumanityInspector.analyze(context)
+                                                        copyText("تقرير فاحص الإنساني", ProHumanityInspector.formatCopyableReport(context))
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                ) {
+                                                    Icon(Icons.Default.ContentCopy, null, Modifier.size(13.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("نسخ تقرير فاحص الإنساني", fontSize = 10.6.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    item {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                            Button(
+                                                onClick = {
+                                                    traceStats = ProBrowserTraceRecorder.getStats(context)
+                                                    humanityMetrics = ProHumanityInspector.analyze(context)
+                                                    val combined = buildString {
+                                                        appendLine(ProHumanityInspector.formatCopyableReport(context))
+                                                        appendLine()
+                                                        appendLine(ProBrowserTraceRecorder.formatReport(context))
+                                                    }
+                                                    copyText("التقرير الشامل للمتصفح والإنساني والحصص", combined)
+                                                },
+                                                modifier = Modifier.weight(1.4f),
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED))
+                                            ) {
+                                                Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("نسخ التقرير الشامل", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            }
                                             OutlinedButton(
-                                                onClick = { showTracePreview = !showTracePreview },
+                                                onClick = {
+                                                    humanityMetrics = ProHumanityInspector.analyze(context)
+                                                    showTracePreview = !showTracePreview
+                                                },
                                                 modifier = Modifier.weight(0.7f)
                                             ) { Text(if (showTracePreview) "إخفاء" else "عرض", fontSize = 11.sp) }
                                             OutlinedButton(
                                                 onClick = {
                                                     ProBrowserTraceRecorder.clearAll(context)
                                                     traceStats = ProBrowserTraceRecorder.getStats(context)
+                                                    humanityMetrics = ProHumanityInspector.analyze(context)
                                                     showTracePreview = false
                                                 }
                                             ) { Text("مسح", fontSize = 11.sp, color = Color(0xFFF87171)) }

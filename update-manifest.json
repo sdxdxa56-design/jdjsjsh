@@ -1,8 +1,8 @@
 {
   "forceUpdate": false,
-  "minRequiredVersionCode": 10011,
-  "latestVersionName": "1.7.0",
-  "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.7.0-release.apk",
+  "minRequiredVersionCode": 10012,
+  "latestVersionName": "1.8.0",
+  "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.8.0-release.apk",
   "apkpureStoreUrl": "https://apkpure.com/ar/p/app.nasaqdeck.android",
-  "releaseNotes": "إصدار v1.7.0 Pro: دعم مفاتيح متعددة المزودين (Gemini/ChatGPT/DeepSeek/Groq/OpenRouter) مع تتبع الحصص لكل نموذج، تبديل فوري أسرع عند 503 أو انتهاء المهلة، معالجة حظر Google WebView بزر فتح في Chrome، نقر احتياطي ذكي لعناصر المتصفح، وفحص أداء شامل."
+  "releaseNotes": "إصدار v1.8.0 Pro: إضافة فاحص الإنساني (مقارنة تحركات الوكيل بالأداء البشري مع تقرير قابل للنسخ)، وتجهيز الموقع الرسمي GitHub Pages للتوثيق والتحميل."
 }

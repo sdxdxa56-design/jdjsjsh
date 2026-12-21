@@ -435,6 +435,8 @@ object ProBrowserTraceRecorder {
         if (changed) saveRuns(context, runs)
     }
 
+    fun getRawRuns(context: Context): JSONArray = loadRuns(context)
+
     private fun loadRuns(context: Context): JSONArray {
         val raw = prefs(context).getString(KEY_RUNS, null) ?: return JSONArray()
         return runCatching { JSONArray(raw) }.getOrElse { JSONArray() }

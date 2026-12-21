@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -38,6 +39,7 @@ import app.nasaqdeck.android.pro.ProAiSession
 import app.nasaqdeck.android.pro.ProAiStorage
 import app.nasaqdeck.android.pro.ProAiTraceRecorder
 import app.nasaqdeck.android.pro.ProGeminiClient
+import app.nasaqdeck.android.pro.ProHumanityInspector
 import app.nasaqdeck.android.pro.ProSecretsVault
 import app.nasaqdeck.android.pro.SecretEntry
 import app.nasaqdeck.android.pro.TraceStats
@@ -88,6 +90,7 @@ fun ProAiAssistantScreen(onOpenAiBrowser: () -> Unit = {}) {
 
     // AI Movement & Execution Trace Inspector state
     var traceStats by remember { mutableStateOf(ProAiTraceRecorder.getStats(context)) }
+    var humanityMetrics by remember { mutableStateOf(ProHumanityInspector.analyze(context)) }
     var showTracePreview by remember { mutableStateOf(false) }
 
     // Secrets Vault state
@@ -120,6 +123,7 @@ fun ProAiAssistantScreen(onOpenAiBrowser: () -> Unit = {}) {
         autoCaptureSecrets = ProSecretsVault.isAutoCaptureEnabled(context)
         secrets = ProSecretsVault.loadSecrets(context)
         traceStats = ProAiTraceRecorder.getStats(context)
+        humanityMetrics = ProHumanityInspector.analyze(context)
     }
 
     fun copyToClipboard(label: String, text: String) {
@@ -806,7 +810,10 @@ fun ProAiAssistantScreen(onOpenAiBrowser: () -> Unit = {}) {
                                     )
                                 }
                                 IconButton(
-                                    onClick = { traceStats = ProAiTraceRecorder.getStats(context) },
+                                    onClick = {
+                                        traceStats = ProAiTraceRecorder.getStats(context)
+                                        humanityMetrics = ProHumanityInspector.analyze(context)
+                                    },
                                     modifier = Modifier.size(28.dp)
                                 ) {
                                     Icon(Icons.Default.Refresh, contentDescription = "تحديث", tint = Color(0xFFA78BFA), modifier = Modifier.size(16.dp))
@@ -842,11 +849,79 @@ fun ProAiAssistantScreen(onOpenAiBrowser: () -> Unit = {}) {
                                 }
                             }
 
+                            Surface(
+                                color = Color(0xFF0A1624),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, Color(0xFF1E3A5F)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "فاحص الإنساني (مقارنة بالأداء البشري)",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF38BDF8)
+                                        )
+                                        Text(
+                                            if (humanityMetrics.hasData) "${humanityMetrics.overallScore}/100" else "—",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = when {
+                                                !humanityMetrics.hasData -> NasaqMuted
+                                                humanityMetrics.overallScore >= 80 -> Color(0xFF34D399)
+                                                humanityMetrics.overallScore >= 60 -> Color(0xFFFBBF24)
+                                                else -> Color(0xFFF87171)
+                                            }
+                                        )
+                                    }
+                                    Text(
+                                        humanityMetrics.gradeLabel,
+                                        fontSize = 10.8.sp,
+                                        color = Color(0xFFCBD5E1)
+                                    )
+                                    if (humanityMetrics.hasData) {
+                                        Text(
+                                            "السرعة ${humanityMetrics.subScores.speed} · المباشرة ${humanityMetrics.subScores.directness} · الدقة ${humanityMetrics.subScores.accuracy} · التجميع ${humanityMetrics.subScores.batching} · التمرير ${humanityMetrics.subScores.scrollEfficiency}",
+                                            fontSize = 10.2.sp,
+                                            color = NasaqMuted
+                                        )
+                                        Text(
+                                            "تراجعات: ${humanityMetrics.backtrackCount} · تكرار: ${humanityMetrics.repeatedActionCount} · مهدرة: ${humanityMetrics.wastedActionCount} · ${"%.2f".format(humanityMetrics.batchingRatio)} حركة/خطوة · ${"%.1f".format(humanityMetrics.speedRatio)}x من زمن الإنسان",
+                                            fontSize = 10.2.sp,
+                                            color = Color(0xFF93C5FD)
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            humanityMetrics = ProHumanityInspector.analyze(context)
+                                            copyToClipboard(
+                                                "تقرير فاحص الإنساني",
+                                                ProHumanityInspector.formatCopyableReport(context)
+                                            )
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("نسخ تقرير فاحص الإنساني", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                                 Button(
                                     onClick = {
                                         traceStats = ProAiTraceRecorder.getStats(context)
+                                        humanityMetrics = ProHumanityInspector.analyze(context)
                                         val unified = buildString {
+                                            appendLine(ProHumanityInspector.formatCopyableReport(context))
+                                            appendLine()
                                             appendLine(ProSecretsVault.formatQuotaMatrixReport(context))
                                             appendLine()
                                             appendLine(ProBrowserTraceRecorder.formatReport(context, maxRuns = 3))
@@ -854,7 +929,7 @@ fun ProAiAssistantScreen(onOpenAiBrowser: () -> Unit = {}) {
                                             appendLine(ProAiTraceRecorder.formatReport(context, maxRuns = 3))
                                         }
                                         copyToClipboard(
-                                            "الفحص الشامل (الحصص + المتصفح + المساعد)",
+                                            "الفحص الشامل (الإنساني + الحصص + المتصفح + المساعد)",
                                             unified
                                         )
                                     },
@@ -868,6 +943,7 @@ fun ProAiAssistantScreen(onOpenAiBrowser: () -> Unit = {}) {
                                 OutlinedButton(
                                     onClick = {
                                         traceStats = ProAiTraceRecorder.getStats(context)
+                                        humanityMetrics = ProHumanityInspector.analyze(context)
                                         showTracePreview = !showTracePreview
                                     },
                                     modifier = Modifier.weight(0.65f),
@@ -879,6 +955,7 @@ fun ProAiAssistantScreen(onOpenAiBrowser: () -> Unit = {}) {
                                     onClick = {
                                         ProAiTraceRecorder.clearAll(context)
                                         traceStats = ProAiTraceRecorder.getStats(context)
+                                        humanityMetrics = ProHumanityInspector.analyze(context)
                                         showTracePreview = false
                                         statusNotice = true to "تم مسح سجل تحركات النموذج ✓"
                                     },

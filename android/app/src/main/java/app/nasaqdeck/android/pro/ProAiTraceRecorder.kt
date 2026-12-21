@@ -473,6 +473,8 @@ object ProAiTraceRecorder {
         if (changed) saveRunsArray(context, runs)
     }
 
+    fun getRawRuns(context: Context): JSONArray = loadRunsArray(context)
+
     private fun loadRunsArray(context: Context): JSONArray {
         val raw = prefs(context).getString(KEY_RUNS, null) ?: return JSONArray()
         return runCatching { JSONArray(raw) }.getOrElse { JSONArray() }

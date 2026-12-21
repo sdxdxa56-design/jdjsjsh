@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://sdxdxa56-design.github.io/jdjsjsh/sitemap.xml
