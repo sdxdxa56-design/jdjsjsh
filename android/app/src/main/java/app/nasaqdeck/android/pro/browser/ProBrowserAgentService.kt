@@ -189,10 +189,16 @@ class ProBrowserAgentService : Service() {
             )
         }
 
+        val inspectOnly = isInspectOnlyIntent(goal)
+
         agentJob = serviceScope.launch {
             var lastFeedback = if (isResume) "تم حل التحقق من قبل المستخدم — واصل تنفيذ المهمة من الصفحة الحالية." else ""
             var finalStatus = "MAX_STEPS"
             var finalSummary = "انتهى الحد الأقصى للخطوات ($maxSteps)."
+            var lastUrl = ""
+            var lastActionFailed = false
+            var unchangedScrollStreak = 0
+            var lastScrollDir = ""
 
             try {
                 for (step in 1..maxSteps) {
@@ -202,11 +208,17 @@ class ProBrowserAgentService : Service() {
                     }
                     updateProgressNotification(step, maxSteps, "قراءة الصفحة والتخطيط...")
 
-                    ProBrowserManager.waitForLoadIdle(activeTabId, 6000L)
+                    ProBrowserManager.waitForLoadIdle(activeTabId, 5000L)
+                    // Fast DOM-only mode on routine continuation steps; always capture screenshot on step 1, inspect-only, failures, or page navigation
+                    val curUrlPreview = ProBrowserManager.getActiveTabInfo()?.url.orEmpty()
+                    val urlChanged = curUrlPreview != lastUrl
+                    val needShot = ProAiStorage.isIncludeScreenshot(applicationContext) &&
+                        (step == 1 || inspectOnly || lastActionFailed || urlChanged)
                     val dom = ProBrowserManager.captureDomSnapshot(
                         activeTabId,
-                        includeScreenshot = ProAiStorage.isIncludeScreenshot(applicationContext)
+                        includeScreenshot = needShot
                     )
+                    lastUrl = dom.url
 
                     // Stop immediately if Google blocks embedded WebView login (saves quota & gives honest Chrome fallback)
                     if (ProBrowserManager.isGoogleSignInRejectedUrl(dom.url)) {
@@ -278,7 +290,8 @@ class ProBrowserAgentService : Service() {
                         userGoalPrompt = stepPrompt,
                         dom = dom,
                         workingMemory = ProBrowserManager.memoryFlow.value,
-                        recentChat = ProBrowserManager.chatFlow.value.takeLast(8)
+                        recentChat = ProBrowserManager.chatFlow.value.takeLast(8),
+                        inspectOnly = inspectOnly
                     )
                     val aiMs = System.currentTimeMillis() - tAi
 
@@ -334,7 +347,21 @@ class ProBrowserAgentService : Service() {
                         )
                     }
 
-                    val actions = aiResp.actions
+                    val rawActions = aiResp.actions
+                    // Hard safety guard: if user explicitly requested inspect-only / no-execution, block all actions and answer immediately!
+                    if (inspectOnly) {
+                        val reply = aiResp.replyText.ifBlank { "قرأت الصفحة الحالية: ${dom.title} (${dom.url}). أخبرني ماذا تريدني أن أفعل فيها." }
+                        ProBrowserManager.appendChat(BrowserChatEntry(role = "assistant", text = reply, stepIndex = step))
+                        ProBrowserManager.updateAgentState {
+                            it.copy(status = BrowserAgentRunStatus.COMPLETED, statusMessage = "✅ تم الفحص والشرح بدون تنفيذ")
+                        }
+                        sendCompletionAlert("✅ شرح الصفحة جاهز", reply.take(140))
+                        finalStatus = "COMPLETED"
+                        finalSummary = reply
+                        break
+                    }
+
+                    val actions = rawActions
                     if (actions.isEmpty()) {
                         val reply = aiResp.replyText.ifBlank { "اكتملت المهمة في المتصفح الذكي." }
                         ProBrowserManager.appendChat(BrowserChatEntry(role = "assistant", text = reply, stepIndex = step))
@@ -394,13 +421,38 @@ class ProBrowserAgentService : Service() {
                         }
 
                         updateProgressNotification(step, maxSteps, act.label.ifBlank { act.type })
-                        val res = ProBrowserManager.executeAction(applicationContext, act, dom.domHash)
+                        // Hard anti-scroll-loop breaker: if scrolling same direction stayed stuck twice, jump to top and warn model
+                        var effectiveAct = act
+                        var loopJumpNote = ""
+                        if (aType == "scroll") {
+                            val reqDir = (act.direction ?: "down").lowercase().trim()
+                            if (reqDir == lastScrollDir && unchangedScrollStreak >= 2) {
+                                effectiveAct = act.copy(direction = "top", label = "كسر حلقة التمرير والرجوع لأعلى الصفحة")
+                                unchangedScrollStreak = 0
+                                lastScrollDir = "top"
+                                loopJumpNote = " [كُسر تكرار التمرير: رجع لأعلى الصفحة لأنك وصلت للنهاية — ابحث عن الزر في الأعلى أو انقره بالاسم!]"
+                            } else {
+                                lastScrollDir = reqDir
+                            }
+                        } else if (aType != "wait_ms") {
+                            unchangedScrollStreak = 0
+                            lastScrollDir = ""
+                        }
+
+                        val res = ProBrowserManager.executeAction(applicationContext, effectiveAct, dom.domHash)
+                        if (aType == "scroll" && res.reasonCode == "SCREEN_UNCHANGED") {
+                            unchangedScrollStreak++
+                        } else if (aType == "scroll") {
+                            unchangedScrollStreak = 0
+                        }
+                        lastActionFailed = !res.ok
+
                         ProBrowserTraceRecorder.recordAction(
                             context = applicationContext,
                             runId = runId,
                             step = step,
-                            actionType = act.type,
-                            label = act.label.ifBlank { act.type },
+                            actionType = effectiveAct.type,
+                            label = effectiveAct.label.ifBlank { effectiveAct.type },
                             ok = res.ok,
                             reasonCode = res.reasonCode,
                             method = res.method,
@@ -414,9 +466,9 @@ class ProBrowserAgentService : Service() {
                         )
                         val mark = if (res.ok) "✓" else "✕"
                         val extra = if (!res.ok || res.reasonCode == "SCREEN_UNCHANGED") " [${res.reasonCode}]" else ""
-                        logs.add("$mark ${act.label.ifBlank { act.type }}$extra")
-                        TempDiagnosticsInspector.log("PRO_BROWSER_ACT", "$mark S$step ${act.type} [${res.reasonCode}] ${act.label}")
-                        delay(260L)
+                        logs.add("$mark ${effectiveAct.label.ifBlank { effectiveAct.type }}$extra$loopJumpNote")
+                        TempDiagnosticsInspector.log("PRO_BROWSER_ACT", "$mark S$step ${effectiveAct.type} [${res.reasonCode}] ${effectiveAct.label}")
+                        delay(180L)
                     }
 
                     if (!pausedForHelp && !stopNow) {
@@ -429,11 +481,13 @@ class ProBrowserAgentService : Service() {
                                 executionLog = stepLog
                             )
                         )
-                        lastFeedback = stepLog
+                        lastFeedback = stepLog + if (unchangedScrollStreak >= 2) {
+                            " | ⚠ تحذير: الصفحة لم تتحرك! ممنوع التمرير لنفس الاتجاه مجدداً — اضغط الزر بالاسم مباشرة أو اصعد للأعلى."
+                        } else ""
                     }
 
                     if (stopNow) break
-                    delay(450L)
+                    delay(280L)
                 }
 
                 if (finalStatus == "MAX_STEPS") {
@@ -455,6 +509,18 @@ class ProBrowserAgentService : Service() {
                 }
             }
         }
+    }
+
+    private fun isInspectOnlyIntent(goal: String): Boolean {
+        val g = goal.lowercase().trim()
+        val strongReadOnlyPhrases = listOf(
+            "لا تنفذ", "لا تنفد", "بدون تنفيذ", "بدون تعديل", "لا تضغط", "لا تلمس",
+            "انظر فقط", "انضر فقط", "اقرأ فقط", "فقط وقلي", "فقط وقل لي",
+            "ماذا فهمت", "مدا فهمت", "قلي ما هو", "قل لي ما هو", "قلي مدا",
+            "اشرح المشروع", "ما هو المشروع", "ما هذا المشروع", "اقرأ المشروع",
+            "don't execute", "do not execute", "read only", "just explain", "only look"
+        )
+        return strongReadOnlyPhrases.any { g.contains(it) }
     }
 
     override fun onDestroy() {

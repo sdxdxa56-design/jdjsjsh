@@ -41,8 +41,8 @@ data class MultiProviderCallResult(
  */
 object ProAiProviderRouter {
     private const val GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-    private const val FAST_CONNECT_TIMEOUT_MS = 8_000
-    private const val FAST_READ_TIMEOUT_MS = 22_000
+    private const val FAST_CONNECT_TIMEOUT_MS = 6_000
+    private const val FAST_READ_TIMEOUT_MS = 11_000
 
     fun resolveBaseUrl(slot: GeminiApiKeySlot): String = when (slot.provider.lowercase()) {
         GeminiApiKeySlot.PROVIDER_OPENAI -> "https://api.openai.com/v1"
@@ -158,16 +158,28 @@ object ProAiProviderRouter {
                         quotaNotices.add("🟠 انتهت حصة نموذج ($model) على مفتاح «${slot.label}»" + if (rem.isNotBlank()) " (يعود بعد $rem)" else "")
                     }
                     rawRes.code == 503 || lower.contains("high demand") || lower.contains("overloaded") -> {
-                        val coolMs = System.currentTimeMillis() + 90_000L // 90s fast cooldown so we don't freeze again!
+                        val coolMs = System.currentTimeMillis() + 600_000L // 10 min cooldown so overloaded models stay skipped all session
                         ProSecretsVault.markModelQuota(context, slot.id, model, "OVERLOADED", "503 High Demand", coolMs)
-                        attempts.add(AiAttemptTrace(slot.provider, slot.label, model, "OVERLOADED_503", 503, elapsed, "Switched immediately"))
-                        quotaNotices.add("⏳ نموذج $model مزدحم مؤقتاً (503) — تم التبديل السريع لنموذج آخر")
+                        attempts.add(AiAttemptTrace(slot.provider, slot.label, model, "OVERLOADED_503", 503, elapsed, "Cooldown 10m"))
+                        quotaNotices.add("⏳ نموذج $model مزدحم مؤقتاً (503) — تم تخطيه 10 دقائق والانتقال لنموذج أسرع")
                     }
                     lower.contains("timeout") || lower.contains("sockettimeout") -> {
-                        val coolMs = System.currentTimeMillis() + 45_000L
+                        val coolMs = System.currentTimeMillis() + 480_000L // 8 min cooldown so slow models don't waste 11s every step
                         ProSecretsVault.markModelQuota(context, slot.id, model, "OVERLOADED", "Timeout", coolMs)
                         attempts.add(AiAttemptTrace(slot.provider, slot.label, model, "TIMEOUT", 0, elapsed, err.take(80)))
-                        quotaNotices.add("⏱ انتهت مهلة نموذج $model (${elapsed}ms) — تم التبديل لنموذج أسرع")
+                        quotaNotices.add("⏱ انتهت مهلة نموذج $model (${elapsed}ms) — تم تخطيه 8 دقائق والتبديل لنموذج أسرع")
+                    }
+                    lower.contains("unable to resolve host") || lower.contains("unknownhost") || lower.contains("no address associated") || lower.contains("failed to connect") -> {
+                        attempts.add(AiAttemptTrace(slot.provider, slot.label, model, "OFFLINE_DNS", 0, elapsed, err.take(80)))
+                        return MultiProviderCallResult(
+                            ok = false,
+                            errorMessage = "لا يوجد اتصال بالإنترنت أو تعذر الوصول لخادم الذكاء الاصطناعي (تحقق من Wi-Fi/البيانات أو DNS ثم أعد المحاولة).",
+                            needsKeyReplacement = false,
+                            quotaNotices = quotaNotices,
+                            attempts = attempts,
+                            promptChars = promptChars,
+                            screenshotKb = shotKb
+                        )
                     }
                     rawRes.code == 404 || lower.contains("not found") || lower.contains("no longer available") || lower.contains("deprecated") -> {
                         ProSecretsVault.markModelQuota(context, slot.id, model, "ZERO_LIMIT", "Model unavailable (404)")

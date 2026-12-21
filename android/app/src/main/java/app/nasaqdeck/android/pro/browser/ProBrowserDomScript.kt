@@ -234,13 +234,18 @@ object ProBrowserDomScript {
                     hash |= 0;
                 }
 
+                var sy = Math.round(window.scrollY || 0);
+                var sh = Math.round(Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0));
+                var ih = Math.round(vh);
                 return JSON.stringify({
                     url: location.href || '',
                     title: (document.title || '').slice(0, 120),
                     readyState: document.readyState || '',
-                    scrollY: Math.round(window.scrollY || 0),
-                    scrollHeight: Math.round(Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0)),
-                    innerHeight: Math.round(vh),
+                    scrollY: sy,
+                    scrollHeight: sh,
+                    innerHeight: ih,
+                    atTop: sy <= 24,
+                    atBottom: (sy + ih) >= (sh - 32),
                     hash: (hash >>> 0).toString(16),
                     hasCaptcha: hasCaptcha,
                     hasOtp: hasOtp,
@@ -264,25 +269,59 @@ object ProBrowserDomScript {
         val quotedLabel = JSONObject.quote(fallbackLabel.trim())
         return """
         (function() {
-            var el = document.querySelector('[data-nasaq-id="$elId"]');
+            var el = ($elId > 0) ? document.querySelector('[data-nasaq-id="$elId"]') : null;
             var methodUsed = 'JS_CLICK';
             if (!el) {
-                var fb = ($quotedLabel || '').toLowerCase().trim();
-                if (fb.length >= 2) {
-                    var cands = document.querySelectorAll('button,a,[role="button"],input[type=submit],[role="tab"],[role="menuitem"]');
+                var rawFb = ($quotedLabel || '').trim();
+                var candidatesQuery = [];
+                function pushQ(q) {
+                    var clean = (q || '').replace(/[\u2026]+/g, '').replace(/\.{2,}$/g, '').replace(/^["'«»]+|["'«»]+$/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+                    if (clean.length >= 2 && candidatesQuery.indexOf(clean) === -1) candidatesQuery.push(clean);
+                }
+                // Extract quoted strings first (e.g. "Commit changes...")
+                var qMatches = rawFb.match(/["'«]([^"'»]{2,60})["'»]/g);
+                if (qMatches) { qMatches.forEach(function(m) { pushQ(m); }); }
+                // Strip common Arabic instruction prefixes
+                var stripped = rawFb
+                    .replace(/^(?:الضغط|اضغط|انقر|النقر|ضغط)\s+على\s+(?:زر|رابط|أيقونة|عنصر|خيار)?\s*/i, '')
+                    .replace(/\s+(?:لحفظ|لإنشاء|لفتح|لعرض|للانتقال|لتأكيد|لإرسال|في|من|على|الظاهر).*$/i, '')
+                    .trim();
+                pushQ(stripped);
+                // Extract longest Latin/English button phrase (e.g. "Commit changes" inside Arabic sentence)
+                var engMatches = rawFb.match(/[A-Za-z][A-Za-z0-9 _\-\/]{2,40}/g);
+                if (engMatches) {
+                    engMatches.sort(function(a, b) { return b.length - a.length; });
+                    engMatches.forEach(function(em) { pushQ(em); });
+                }
+                pushQ(rawFb);
+
+                if (candidatesQuery.length > 0) {
+                    var cands = document.querySelectorAll('button,a,[role="button"],input[type=submit],input[type=button],[role="tab"],[role="menuitem"],summary');
                     var best = null;
+                    var bestScore = 0;
                     for (var i = 0; i < cands.length; i++) {
                         var c = cands[i];
-                        var r0 = c.getBoundingClientRect();
-                        if (r0.width < 4 || r0.height < 4) continue;
-                        var t = ((c.innerText || c.value || c.getAttribute('aria-label') || c.getAttribute('name') || '') + '').replace(/\s+/g, ' ').trim().toLowerCase();
+                        var st = window.getComputedStyle(c);
+                        if (st.display === 'none' || st.visibility === 'hidden') continue;
+                        var t = ((c.innerText || c.value || c.getAttribute('aria-label') || c.getAttribute('title') || c.getAttribute('name') || '') + '')
+                            .replace(/[\u2026]+/g, '').replace(/\.{2,}$/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
                         if (!t) continue;
-                        if (t === fb) { best = c; break; }
-                        if (!best && (t.indexOf(fb) !== -1 || fb.indexOf(t) !== -1)) { best = c; }
+                        for (var qi = 0; qi < candidatesQuery.length; qi++) {
+                            var q = candidatesQuery[qi];
+                            var score = 0;
+                            if (t === q) score = 100 - qi;
+                            else if (t.indexOf(q) === 0) score = 85 - qi;
+                            else if (t.indexOf(q) !== -1) score = 70 - qi;
+                            else if (q.indexOf(t) !== -1 && t.length >= 3) score = 55 - qi;
+                            if (score > bestScore) {
+                                bestScore = score;
+                                best = c;
+                            }
+                        }
                     }
                     if (best) {
                         el = best;
-                        methodUsed = 'FALLBACK_TEXT_CLICK';
+                        methodUsed = 'SMART_LABEL_CLICK';
                     }
                 }
             }
@@ -418,13 +457,17 @@ object ProBrowserDomScript {
             var beforeY = Math.round(window.scrollY || 0);
             window.scrollBy({ top: $deltaExpr, behavior: 'instant' });
             var afterY = Math.round(window.scrollY || 0);
-            var changed = Math.abs(afterY - beforeY) > 12;
+            var sh = Math.round(Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0));
+            var ih = Math.round(window.innerHeight || 1);
+            var changed = Math.abs(afterY - beforeY) > 10;
             return JSON.stringify({
                 ok: true,
                 reason: changed ? 'OK' : 'SCREEN_UNCHANGED',
                 method: 'WINDOW_SCROLL',
                 before: String(beforeY),
                 after: String(afterY),
+                atTop: afterY <= 24,
+                atBottom: (afterY + ih) >= (sh - 32),
                 changed: changed
             });
         })();

@@ -87,7 +87,9 @@ data class BrowserDomSnapshot(
     val elementCount: Int,
     val formattedForAi: String,
     val screenshotBase64: String? = null,
-    val scanDurationMs: Long = 0L
+    val scanDurationMs: Long = 0L,
+    val atTop: Boolean = false,
+    val atBottom: Boolean = false
 )
 
 data class BrowserActionExecResult(
@@ -548,6 +550,29 @@ object ProBrowserManager {
         }
     }
 
+    fun translateTabToArabic(tabId: String) {
+        val tab = tabsMap[tabId] ?: return
+        val cur = tab.info.url.trim()
+        if (cur.isBlank() || cur == "about:blank") return
+        val parsed = runCatching { android.net.Uri.parse(cur) }.getOrNull() ?: return
+        val host = parsed.host.orEmpty().lowercase()
+        // If already on Google Translate, toggle back to the original page URL
+        if (host.contains("translate.google.") || host.endsWith(".translate.goog")) {
+            val origParam = parsed.getQueryParameter("u")
+            if (!origParam.isNullOrBlank()) {
+                navigate(tabId, origParam)
+                return
+            }
+        }
+        val encoded = java.net.URLEncoder.encode(cur, "UTF-8")
+        navigate(tabId, "https://translate.google.com/translate?sl=auto&tl=ar&u=$encoded")
+    }
+
+    fun isTranslatedUrl(url: String): Boolean {
+        val l = url.lowercase()
+        return l.contains("translate.google.") || l.contains(".translate.goog")
+    }
+
     // ---------- JS Bridge for Automatic Secret Capture ----------
 
     private class VaultBridge(private val ctx: Context) {
@@ -648,6 +673,8 @@ object ProBrowserManager {
         val readyState = obj.optString("readyState", "unknown")
         val scrollY = obj.optInt("scrollY", 0)
         val scrollH = obj.optInt("scrollHeight", 0)
+        val atTop = obj.optBoolean("atTop", scrollY <= 24)
+        val atBottom = obj.optBoolean("atBottom", false)
         val domHash = obj.optString("hash", "")
         val hasCaptcha = obj.optBoolean("hasCaptcha", false)
         val hasOtp = obj.optBoolean("hasOtp", false)
@@ -689,7 +716,13 @@ object ProBrowserManager {
         }
 
         val formatted = buildString {
-            appendLine("ACTIVE_TAB: ${tab.id} | URL: $url | TITLE: $title | ready=$readyState | scroll=$scrollY/$scrollH | hash=$domHash")
+            val posTag = when {
+                atTop && atBottom -> " | pos=FULL_PAGE_VISIBLE"
+                atBottom -> " | pos=AT_BOTTOM (لا تمرّر للأسفل!)"
+                atTop -> " | pos=AT_TOP"
+                else -> ""
+            }
+            appendLine("ACTIVE_TAB: ${tab.id} | URL: $url | TITLE: $title | ready=$readyState | scroll=$scrollY/$scrollH$posTag | hash=$domHash")
             if (hasCaptcha) appendLine("⚠ CAPTCHA_DETECTED: yes")
             if (hasOtp) appendLine("⚠ OTP_2FA_DETECTED: yes")
             if (!tab.info.lastHttpError.isNullOrBlank()) appendLine("⚠ HTTP_ERROR: ${tab.info.lastHttpError}")
@@ -720,7 +753,9 @@ object ProBrowserManager {
             elementCount = elsArr.length(),
             formattedForAi = formatted,
             screenshotBase64 = screenshot,
-            scanDurationMs = scanMs
+            scanDurationMs = scanMs,
+            atTop = atTop,
+            atBottom = atBottom
         )
     }
 
@@ -828,11 +863,13 @@ object ProBrowserManager {
 
             "click" -> {
                 val elId = action.elId ?: -1
-                if (elId <= 0) return BrowserActionExecResult(false, "MISSING_EL_ID", "JS_CLICK")
+                if (elId <= 0 && action.label.isBlank()) {
+                    return BrowserActionExecResult(false, "MISSING_EL_ID", "JS_CLICK")
+                }
                 val raw = evalJs(targetTabId, ProBrowserDomScript.clickElementJs(elId, action.label))
                 val obj = runCatching { JSONObject(unquoteJsString(raw)) }.getOrElse { JSONObject() }
                 val ok = obj.optBoolean("ok", false)
-                delay(if (ok) 650L else 120L)
+                delay(if (ok) 550L else 120L)
                 if (ok) waitForLoadIdle(targetTabId, 4500L)
                 val afterHash = captureDomSnapshot(targetTabId, includeScreenshot = false).domHash
                 BrowserActionExecResult(

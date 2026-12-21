@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
                         Scaffold(
                             containerColor = NasaqObsidian,
                             topBar = {
+                                if (selectedTab != 10) {
                                 TopAppBar(
                                     title = {
                                         Column {
@@ -188,9 +189,10 @@ class MainActivity : ComponentActivity() {
                                     },
                                     colors = TopAppBarDefaults.topAppBarColors(containerColor = NasaqSurface)
                                 )
+                                }
                             },
                             bottomBar = {
-                                if (!isStandaloneFlavor) {
+                                if (!isStandaloneFlavor && selectedTab != 10) {
                                     NavigationBar(containerColor = NasaqSurface) {
                                         val items = listOf(
                                             Triple("الوسائط", Icons.Default.VideoLibrary, 0),
@@ -260,7 +262,7 @@ class MainActivity : ComponentActivity() {
                                     9 -> if (BuildConfig.IS_PRO_EDITION) {
                                         ProAiAssistantScreen(onOpenAiBrowser = { selectedTab = 10 })
                                     } else MediaGalleryScreen()
-                                    10 -> if (BuildConfig.IS_PRO_EDITION) ProAiBrowserScreen() else MediaGalleryScreen()
+                                    10 -> if (BuildConfig.IS_PRO_EDITION) ProAiBrowserScreen(onCloseBrowser = { selectedTab = 9 }) else MediaGalleryScreen()
                                 }
                             }
 

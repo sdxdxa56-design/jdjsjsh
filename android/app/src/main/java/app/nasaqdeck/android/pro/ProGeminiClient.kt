@@ -251,6 +251,9 @@ object ProGeminiClient {
    - إذا أنشأت أو رأيت مفتاح API/توكن مهم، احفظه بـ `save_secret` أو `save_memory`.
 4. **الدقة والتحقق:**
    - اعتمد دائماً على `el_id` (رقم `#id` الظاهر في قائمة `INTERACTIVE_ELEMENTS`) وتأكد من `near="..."` و `hint="..."` و `name="..."` و `[EDIT]` حتى لا تخلط بين الحقول (مثل KEY و VALUE).
+   - **قاعدة السرعة الذهبية:** لا تضع `scroll` ثم `click` لنفس العنصر في خطوة واحدة أبداً؛ إذا أردت الضغط على زر معروف اسمه (مثل `Commit changes...` في أعلى محرر GitHub) اضغطه مباشرة بـ `click` مع ذكر اسمه بالإنجليزية في `label` والمحرك سيصل إليه وينقر عليه فوراً عبر `scrollIntoView`!
+   - **ممنوع تكرار التمرير:** إذا رأيت `pos=AT_BOTTOM` أو `SCREEN_UNCHANGED` بعد تمرير، **ممنوع التمرير لنفس الاتجاه مجدداً** — جرّب `top` لأن أزرار الحفظ في GitHub (`Commit changes...`) والمحررين تكون مثبتة في الأعلى!
+   - **وضع القراءة فقط:** إذا طلب المستخدم عدم التنفيذ أو سألك «ماذا ترى / ماذا فهمت / اشرح المشروع / لا تنفّذ»، أجب نصياً بوضوح عمّا تراه ولا تخرج أي أوامر `click` أو `fill` أو `scroll` أو `navigate_url`.
    - بعد الضغط على زر يفتح نموذجاً جديداً أو يحمّل صفحة، لا تخمّن أرقام عناصر جديدة — نفّذ الضغطة ثم توقف عن بقية الخطوة ليصلك DOM محدّث في الخطوة التالية.
    - إذا واجهت CAPTCHA أو رمز تحقق ثنائي OTP أو تأكيد دفع مالي، استخدم `need_user_help` مع رسالة عربية واضحة.
    - عند انتهاء المهمة بالكامل وتحقق النتيجة على الشاشة، أخرج `{"type":"done","text":"ملخص قصير للنتيجة","label":"اكتمال المهمة"}`.
@@ -292,7 +295,8 @@ object ProGeminiClient {
         userGoalPrompt: String,
         dom: BrowserDomSnapshot,
         workingMemory: Map<String, String>,
-        recentChat: List<BrowserChatEntry>
+        recentChat: List<BrowserChatEntry>,
+        inspectOnly: Boolean = false
     ): ProBrowserGeminiResponse = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank() && ProSecretsVault.loadGeminiKeys(context).isEmpty()) {
@@ -330,10 +334,16 @@ object ProGeminiClient {
             appendLine(dom.formattedForAi.take(13_500))
         }
 
+        val sysPrompt = if (inspectOnly) {
+            BROWSER_AGENT_SYSTEM_PROMPT + "\n\n[توجيه إلزامي لهذه الرسالة]: المستخدم طلب الفهم والشرح والنظر فقط بدون أي تنفيذ! ممنوع تماماً إخراج <nasaq_browser_actions> أو أي أوامر click/fill/scroll/navigate. اشرح بالعربية بدقة ما الذي تراه في الصفحة والمشروع الحالي، وما الخطوات المقترحة إذا وافق المستخدم لاحقاً."
+        } else {
+            BROWSER_AGENT_SYSTEM_PROMPT
+        }
+
         val apiResult = ProAiProviderRouter.generate(
             context = context,
             preferredModel = preferredModel,
-            systemInstruction = BROWSER_AGENT_SYSTEM_PROMPT,
+            systemInstruction = sysPrompt,
             userPrompt = fullPrompt,
             screenshotBase64 = dom.screenshotBase64,
             geminiHistory = null,

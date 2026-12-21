@@ -54,7 +54,7 @@ import app.nasaqdeck.android.ui.theme.*
 import java.util.UUID
 
 @Composable
-fun ProAiBrowserScreen() {
+fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
     val context = LocalContext.current
     LaunchedEffect(Unit) {
         ProBrowserManager.ensureInitialized(context)
@@ -74,6 +74,7 @@ fun ProAiBrowserScreen() {
     var panelExpanded by remember { mutableStateOf(false) }
     var panelTab by remember { mutableIntStateOf(0) } // 0=Chat, 1=Secrets/Identity, 2=Trace Inspector
     var showTabSwitcher by remember { mutableStateOf(false) }
+    var chromeFullscreen by remember { mutableStateOf(false) }
     var toastMsg by remember { mutableStateOf<String?>(null) }
 
     // Secrets & Default Identity inside Browser
@@ -125,79 +126,126 @@ fun ProAiBrowserScreen() {
     }
 
     Column(modifier = Modifier.fillMaxSize().background(NasaqObsidian)) {
-        // 1. Chrome-like Navigation & Address Bar
-        Surface(color = NasaqSurface, tonalElevation = 4.dp) {
-            Column {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    IconButton(
-                        onClick = { activeTab?.let { ProBrowserManager.goBack(it.id) } },
-                        enabled = activeTab?.canGoBack == true,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(Icons.Default.ArrowForward, contentDescription = "رجوع", modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(
-                        onClick = { activeTab?.let { ProBrowserManager.reload(it.id) } },
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "تحديث", modifier = Modifier.size(18.dp))
-                    }
-
-                    OutlinedTextField(
-                        value = addressInput,
-                        onValueChange = { addressInput = it },
-                        singleLine = true,
-                        placeholder = { Text("ابحث أو اكتب رابط موقع...", fontSize = 11.5.sp) },
-                        textStyle = LocalTextStyle.current.copy(fontSize = 11.5.sp),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(
-                            onGo = { activeTab?.let { ProBrowserManager.navigate(it.id, addressInput) } }
-                        ),
-                        shape = RoundedCornerShape(12.dp),
+        // 1. Chrome-like Navigation & Address Bar (auto-hidden in fullscreen mode for maximum view)
+        AnimatedVisibility(visible = !chromeFullscreen) {
+            Surface(color = NasaqSurface, tonalElevation = 4.dp) {
+                Column {
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 42.dp, max = 46.dp)
-                    )
-
-                    // Desktop / Mobile toggle (great for AI Studio, GitHub, Render!)
-                    IconButton(
-                        onClick = { activeTab?.let { ProBrowserManager.toggleDesktopMode(it.id) } },
-                        modifier = Modifier.size(34.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
-                        Icon(
-                            if (activeTab?.desktopMode == true) Icons.Default.DesktopWindows else Icons.Default.PhoneAndroid,
-                            contentDescription = "وضع الكمبيوتر",
-                            tint = if (activeTab?.desktopMode == true) NasaqGold else NasaqMuted,
-                            modifier = Modifier.size(18.dp)
+                        if (onCloseBrowser != null) {
+                            IconButton(
+                                onClick = onCloseBrowser,
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Default.Home, contentDescription = "العودة للتطبيق", tint = NasaqGold, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        IconButton(
+                            onClick = { activeTab?.let { ProBrowserManager.goBack(it.id) } },
+                            enabled = activeTab?.canGoBack == true,
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.ArrowForward, contentDescription = "رجوع", modifier = Modifier.size(17.dp))
+                        }
+                        IconButton(
+                            onClick = { activeTab?.let { ProBrowserManager.reload(it.id) } },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = "تحديث", modifier = Modifier.size(17.dp))
+                        }
+
+                        OutlinedTextField(
+                            value = addressInput,
+                            onValueChange = { addressInput = it },
+                            singleLine = true,
+                            placeholder = { Text("ابحث أو اكتب رابط...", fontSize = 11.sp) },
+                            textStyle = LocalTextStyle.current.copy(fontSize = 11.sp),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(
+                                onGo = { activeTab?.let { ProBrowserManager.navigate(it.id, addressInput) } }
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 38.dp, max = 42.dp)
+                        )
+
+                        // One-tap Translate Page to Arabic (like Google Chrome!)
+                        val isTranslated = activeTab?.let { ProBrowserManager.isTranslatedUrl(it.url) } == true
+                        IconButton(
+                            onClick = {
+                                activeTab?.let {
+                                    ProBrowserManager.translateTabToArabic(it.id)
+                                    toastMsg = if (isTranslated) "العودة للصفحة الأصلية..." else "جاري ترجمة الصفحة إلى العربية..."
+                                }
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Translate,
+                                contentDescription = "ترجمة للعربية",
+                                tint = if (isTranslated) Color(0xFF34D399) else NasaqMuted,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+
+                        // Desktop / Mobile toggle
+                        IconButton(
+                            onClick = { activeTab?.let { ProBrowserManager.toggleDesktopMode(it.id) } },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                if (activeTab?.desktopMode == true) Icons.Default.DesktopWindows else Icons.Default.PhoneAndroid,
+                                contentDescription = "وضع الكمبيوتر",
+                                tint = if (activeTab?.desktopMode == true) NasaqGold else NasaqMuted,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+
+                        // Fullscreen Chrome View Toggle
+                        IconButton(
+                            onClick = {
+                                chromeFullscreen = true
+                                showTabSwitcher = false
+                                panelExpanded = false
+                                toastMsg = "وضع ملء الشاشة (اضغط الأيقونة العائمة لإظهار الأدوات)"
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Fullscreen,
+                                contentDescription = "ملء الشاشة",
+                                tint = NasaqTeal,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        // Tabs counter button
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .border(1.5.dp, NasaqTeal, RoundedCornerShape(7.dp))
+                                .clickable { showTabSwitcher = !showTabSwitcher },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("${tabs.size}", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = NasaqTeal)
+                        }
+                    }
+
+                    if (activeTab?.isLoading == true) {
+                        LinearProgressIndicator(
+                            progress = { (activeTab.progress / 100f).coerceIn(0.05f, 1f) },
+                            color = NasaqTeal,
+                            trackColor = Color(0xFF1E293B),
+                            modifier = Modifier.fillMaxWidth().height(2.dp)
                         )
                     }
-
-                    // Tabs counter button
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .border(1.5.dp, NasaqTeal, RoundedCornerShape(8.dp))
-                            .clickable { showTabSwitcher = !showTabSwitcher },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("${tabs.size}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = NasaqTeal)
-                    }
-                }
-
-                if (activeTab?.isLoading == true) {
-                    LinearProgressIndicator(
-                        progress = { (activeTab.progress / 100f).coerceIn(0.05f, 1f) },
-                        color = NasaqTeal,
-                        trackColor = Color(0xFF1E293B),
-                        modifier = Modifier.fillMaxWidth().height(2.dp)
-                    )
                 }
             }
         }
@@ -367,6 +415,37 @@ fun ProAiBrowserScreen() {
                 }
             }
 
+            // Floating Chrome-Fullscreen exit & translate pill
+            if (chromeFullscreen) {
+                Surface(
+                    color = Color(0xE60B1220),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, NasaqTeal.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        IconButton(
+                            onClick = { activeTab?.let { ProBrowserManager.translateTabToArabic(it.id) } },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.Translate, contentDescription = "ترجمة", tint = NasaqGold, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(
+                            onClick = { chromeFullscreen = false },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.FullscreenExit, contentDescription = "إظهار الأدوات", tint = NasaqTeal, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+
             // Optional floating toast banner inside browser
             toastMsg?.let { msg ->
                 Surface(
@@ -382,7 +461,8 @@ fun ProAiBrowserScreen() {
             }
         }
 
-        // 4. Bottom AI Command Dock (with expandable Chat / Secrets / Trace Inspector)
+        // 4. Bottom AI Command Dock (collapsible in fullscreen for full Chrome-like browsing!)
+        AnimatedVisibility(visible = !chromeFullscreen) {
         Surface(color = NasaqSurface, tonalElevation = 8.dp) {
             Column(Modifier.fillMaxWidth()) {
                 // Status & Drawer Toggle Strip
@@ -826,6 +906,7 @@ fun ProAiBrowserScreen() {
                     }
                 }
             }
+        }
         }
     }
 }
