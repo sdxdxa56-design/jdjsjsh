@@ -348,11 +348,68 @@ object ProBrowserDomScript {
         """.trimIndent()
     }
 
-    fun fillElementJs(elId: Int, rawValue: String, submit: Boolean): String {
+    fun fillElementJs(elId: Int, rawValue: String, submit: Boolean, fallbackLabel: String = ""): String {
         val quoted = JSONObject.quote(rawValue)
+        val quotedLbl = JSONObject.quote(fallbackLabel.trim())
         return """
         (function() {
-            var el = document.querySelector('[data-nasaq-id="$elId"]');
+            function isRealEditable(node) {
+                if (!node) return false;
+                var t = (node.tagName || '').toLowerCase();
+                if (t === 'input') {
+                    var tp = (node.getAttribute('type') || '').toLowerCase();
+                    if (tp === 'hidden' || tp === 'button' || tp === 'submit' || tp === 'checkbox' || tp === 'radio' || tp === 'file') return false;
+                    return !node.disabled && !node.readOnly;
+                }
+                if (t === 'textarea') return !node.disabled && !node.readOnly;
+                return node.getAttribute && (node.getAttribute('contenteditable') === 'true' || node.isContentEditable);
+            }
+            function isVis(node) {
+                if (!node || !node.getBoundingClientRect) return false;
+                var st = window.getComputedStyle(node);
+                if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) return false;
+                var r = node.getBoundingClientRect();
+                return r.width > 12 && r.height > 12;
+            }
+            var el = ($elId > 0) ? document.querySelector('[data-nasaq-id="$elId"]') : null;
+            var resolvedMethod = '';
+            // If el points to a <label> or wrapper around an editable input, drill inside
+            if (el && !isRealEditable(el)) {
+                var et = (el.tagName || '').toLowerCase();
+                if (et === 'label' && el.getAttribute('for')) {
+                    var linked = document.getElementById(el.getAttribute('for'));
+                    if (isRealEditable(linked)) { el = linked; resolvedMethod = 'LABEL_FOR_FALLBACK'; }
+                }
+                if (!isRealEditable(el) && el.querySelector) {
+                    var inner = el.querySelector('input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]),textarea,[contenteditable="true"]');
+                    if (isRealEditable(inner) && isVis(inner)) { el = inner; resolvedMethod = 'CHILD_INPUT_FALLBACK'; }
+                }
+            }
+            // If still missing or non-editable (e.g., stale ID after modal opened), match live editable inputs in dialog/page
+            if (!isRealEditable(el)) {
+                var fb = ($quotedLbl || '').toLowerCase();
+                var scope = document.querySelector('[role="dialog"], dialog[open], .modal.show, .modal-dialog') || document;
+                var cands = scope.querySelectorAll('input,textarea,[contenteditable="true"]');
+                var best = null, bestScore = 0;
+                var wantSecret = /value|secret|token|password|api.?key|قيمة|القيمة|سر|توكن|كلمة|مرور|مفتاح سري/.test(fb);
+                var wantKeyName = /name|key|env|var|اسم|متغير|عنوان|email|بريد|user/.test(fb) && !wantSecret;
+                for (var i = 0; i < cands.length; i++) {
+                    var c = cands[i];
+                    if (!isRealEditable(c) || !isVis(c)) continue;
+                    var tp = (c.getAttribute('type') || '').toLowerCase();
+                    var meta = ((c.getAttribute('placeholder') || '') + ' ' + (c.getAttribute('name') || '') + ' ' + (c.getAttribute('aria-label') || '') + ' ' + (c.id || '')).toLowerCase();
+                    var score = 10;
+                    if (wantSecret && (tp === 'password' || /value|secret|token|password|key/.test(meta))) score += 60;
+                    if (wantKeyName && (tp === 'text' || tp === 'email' || /name|key|var|email|user/.test(meta))) score += 55;
+                    if (scope !== document) score += 20;
+                    if ((c.value || '').trim() === '') score += 8;
+                    if (score > bestScore) { bestScore = score; best = c; }
+                }
+                if (best && bestScore >= 60) {
+                    el = best;
+                    resolvedMethod = 'SMART_EDITABLE_FALLBACK';
+                }
+            }
             if (!el) return JSON.stringify({ ok: false, reason: 'ELEMENT_NOT_FOUND', method: 'DOM_QUERY' });
             var val = $quoted;
             var tag = (el.tagName || '').toLowerCase();
@@ -376,7 +433,7 @@ object ProBrowserDomScript {
                         el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
                         el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
                     }
-                    return JSON.stringify({ ok: verifiedCE, reason: verifiedCE ? 'OK' : 'VALUE_MISMATCH', method: 'CONTENTEDITABLE_SET', before: before, after: afterCE.slice(0, 70) });
+                    return JSON.stringify({ ok: verifiedCE, reason: verifiedCE ? 'OK' : 'VALUE_MISMATCH', method: resolvedMethod || 'CONTENTEDITABLE_SET', before: before, after: afterCE.slice(0, 70) });
                 }
 
                 if (tag !== 'input' && tag !== 'textarea') {
@@ -403,7 +460,7 @@ object ProBrowserDomScript {
                         try { el.form.requestSubmit(); } catch (_) { try { el.form.submit(); } catch (_) {} }
                     }
                 }
-                return JSON.stringify({ ok: ok, reason: ok ? 'OK' : 'VALUE_MISMATCH', method: 'NATIVE_SETTER', before: before, after: afterVal.slice(0, 70) });
+                return JSON.stringify({ ok: ok, reason: ok ? 'OK' : 'VALUE_MISMATCH', method: resolvedMethod || 'NATIVE_SETTER', before: before, after: afterVal.slice(0, 70) });
             } catch (e) {
                 return JSON.stringify({ ok: false, reason: 'FILL_ERROR', method: 'NATIVE_SETTER', details: String(e) });
             }

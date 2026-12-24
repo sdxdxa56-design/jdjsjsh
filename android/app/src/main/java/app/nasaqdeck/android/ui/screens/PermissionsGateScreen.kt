@@ -143,8 +143,45 @@ object PermissionsGateHelper {
         )
     }
 
+    private const val PREF_GATE = "nasaq_permissions_gate_v1"
+    private const val KEY_GATE_COMPLETED_ONCE = "gate_completed_once"
+
+    fun markGateCompletedOnce(context: Context) {
+        context.getSharedPreferences(PREF_GATE, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_GATE_COMPLETED_ONCE, true)
+            .apply()
+    }
+
+    fun hasCompletedGateOnce(context: Context): Boolean {
+        return context.getSharedPreferences(PREF_GATE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_GATE_COMPLETED_ONCE, false)
+    }
+
     fun areAllMandatoryGranted(context: Context): Boolean {
-        return inspect(context).allMandatoryGranted
+        val snap = inspect(context)
+        if (snap.allMandatoryGranted) {
+            markGateCompletedOnce(context)
+            return true
+        }
+        return false
+    }
+
+    /**
+     * After initial setup completes once, do not block users out of the whole app after a phone reboot
+     * if Xiaomi MIUI temporarily delayed rebinding Accessibility/DeviceAdmin or exact alarms.
+     * Only re-open the gate when core runtime permissions (media/camera) were actually revoked.
+     */
+    fun canEnterApp(context: Context): Boolean {
+        val snap = inspect(context)
+        if (snap.allMandatoryGranted) {
+            markGateCompletedOnce(context)
+            return true
+        }
+        if (hasCompletedGateOnce(context) && snap.mediaGranted && snap.cameraGranted) {
+            return true
+        }
+        return false
     }
 }
 
@@ -222,7 +259,7 @@ fun PermissionsGateScreen(
                 granted = snapshot.autoLockGranted,
                 actionLabel = if (snapshot.autoLockGranted) "مفعّل ✓" else "تفعيل القفل التلقائي (بضغطة واحدة)",
                 secondaryLabel = if (!snapshot.autoLockGranted) "أو عبر إمكانية الوصول" else null,
-                xiaoMiHint = "على هواتف شاومي MIUI: اضغط الزر الأخضر لتفعيل «مسؤول الجهاز» مباشرة دون قيود.",
+                xiaoMiHint = "على هواتف شاومي MIUI: اضغط الزر الأخضر لتفعيل «مسؤول الجهاز» مرة واحدة — يبقى محفوظاً بعد إعادة التشغيل.",
                 onGrant = { LockHelper.requestDeviceAdmin(context) },
                 onSecondary = { LockHelper.openAccessibilitySettings(context) }
             ),
@@ -540,6 +577,7 @@ fun PermissionsGateScreen(
                     onClick = {
                         refreshSnapshot()
                         if (snapshot.allMandatoryGranted) {
+                            PermissionsGateHelper.markGateCompletedOnce(context)
                             onAllPermissionsVerified()
                         } else {
                             feedbackBanner = "متبقٍ ${snapshot.totalCount - snapshot.grantedCount} صلاحية غير مفعلة — فعّلها بالأعلى ثم اضغط متابعة."
@@ -569,6 +607,22 @@ fun PermissionsGateScreen(
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     )
+                }
+                if (!snapshot.allMandatoryGranted && !snapshot.autoLockGranted && snapshot.mediaGranted && snapshot.cameraGranted) {
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        onClick = {
+                            PermissionsGateHelper.markGateCompletedOnce(context)
+                            onAllPermissionsVerified()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "متابعة مؤقتاً إلى التطبيق (القفل التلقائي فقط غير مفعّل)",
+                            color = NasaqGold,
+                            fontSize = 12.sp
+                        )
+                    }
                 }
                 Spacer(Modifier.height(20.dp))
             }

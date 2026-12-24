@@ -61,8 +61,33 @@ object LockHelper {
             SleepLockAccessibilityService.instance != null
     }
 
+    fun isAccessibilityEnabledInSettings(context: Context): Boolean {
+        return runCatching {
+            val enabled = Settings.Secure.getInt(
+                context.contentResolver,
+                Settings.Secure.ACCESSIBILITY_ENABLED,
+                0
+            )
+            if (enabled != 1) return@runCatching false
+            val raw = Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ).orEmpty()
+            val expectedFull = "${context.packageName}/${SleepLockAccessibilityService::class.java.name}"
+            val expectedShort = "${context.packageName}/.service.SleepLockAccessibilityService"
+            raw.split(':').any { entry ->
+                entry.equals(expectedFull, ignoreCase = true) ||
+                    entry.equals(expectedShort, ignoreCase = true) ||
+                    (entry.contains(context.packageName, ignoreCase = true) &&
+                        entry.contains("SleepLockAccessibilityService", ignoreCase = true))
+            }
+        }.getOrDefault(false)
+    }
+
     fun canLockAutomatically(context: Context): Boolean {
-        return isAccessibilityActive() || isDeviceAdminActive(context)
+        return isDeviceAdminActive(context) ||
+            isAccessibilityActive() ||
+            isAccessibilityEnabledInSettings(context)
     }
 
     fun lockPhoneNow(context: Context): Boolean {

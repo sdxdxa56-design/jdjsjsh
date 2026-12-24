@@ -209,11 +209,11 @@ class ProBrowserAgentService : Service() {
                     updateProgressNotification(step, maxSteps, "قراءة الصفحة والتخطيط...")
 
                     ProBrowserManager.waitForLoadIdle(activeTabId, 5000L)
-                    // Fast DOM-only mode on routine continuation steps; always capture screenshot on step 1, inspect-only, failures, or page navigation
+                    // Fast DOM-only mode on routine continuation steps; capture screenshot only on step 1, inspect-only, or failures
                     val curUrlPreview = ProBrowserManager.getActiveTabInfo()?.url.orEmpty()
                     val urlChanged = curUrlPreview != lastUrl
                     val needShot = ProAiStorage.isIncludeScreenshot(applicationContext) &&
-                        (step == 1 || inspectOnly || lastActionFailed || urlChanged)
+                        (step == 1 || inspectOnly || lastActionFailed || (urlChanged && step <= 2))
                     val dom = ProBrowserManager.captureDomSnapshot(
                         activeTabId,
                         includeScreenshot = needShot
@@ -468,6 +468,16 @@ class ProBrowserAgentService : Service() {
                         val extra = if (!res.ok || res.reasonCode == "SCREEN_UNCHANGED") " [${res.reasonCode}]" else ""
                         logs.add("$mark ${effectiveAct.label.ifBlank { effectiveAct.type }}$extra$loopJumpNote")
                         TempDiagnosticsInspector.log("PRO_BROWSER_ACT", "$mark S$step ${effectiveAct.type} [${res.reasonCode}] ${effectiveAct.label}")
+
+                        // Critical anti-stale-batch guard: if a click changed DOM/opened a dialog,
+                        // pause remaining pre-planned actions so the next turn reads fresh element IDs!
+                        val domChangedByClick = aType == "click" && res.ok &&
+                            res.domHashBefore.isNotBlank() && res.domHashAfter.isNotBlank() &&
+                            res.domHashBefore != res.domHashAfter
+                        if (domChangedByClick && effectiveAct !== actions.last()) {
+                            logs.add("↻ تغيّرت الصفحة بعد النقر — إعادة فحص العناصر الجديدة بدلاً من استخدام أرقام قديمة")
+                            break
+                        }
                         delay(180L)
                     }
 

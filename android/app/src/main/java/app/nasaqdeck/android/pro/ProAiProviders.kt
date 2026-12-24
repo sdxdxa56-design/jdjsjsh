@@ -41,8 +41,10 @@ data class MultiProviderCallResult(
  */
 object ProAiProviderRouter {
     private const val GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-    private const val FAST_CONNECT_TIMEOUT_MS = 6_000
-    private const val FAST_READ_TIMEOUT_MS = 11_000
+    private const val FAST_CONNECT_TIMEOUT_MS = 5_000
+    private const val FAST_READ_TIMEOUT_MS = 8_000
+    // Track recent latency per model so the fastest healthy model always leads
+    private val modelAvgLatencyMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     fun resolveBaseUrl(slot: GeminiApiKeySlot): String = when (slot.provider.lowercase()) {
         GeminiApiKeySlot.PROVIDER_OPENAI -> "https://api.openai.com/v1"
@@ -113,6 +115,8 @@ object ProAiProviderRouter {
                 val elapsed = System.currentTimeMillis() - t0
 
                 if (rawRes.ok) {
+                    val prevAvg = modelAvgLatencyMs[model]
+                    modelAvgLatencyMs[model] = if (prevAvg == null) elapsed else ((prevAvg * 2) + elapsed) / 3
                     ProSecretsVault.markModelQuota(context, slot.id, model, "OK", "")
                     attempts.add(AiAttemptTrace(slot.provider, slot.label, model, "OK", 200, elapsed))
                     if (slot.id != activeSlot?.id) {
@@ -264,15 +268,31 @@ object ProAiProviderRouter {
 
     private fun buildOrderedModels(slot: GeminiApiKeySlot, preferredModel: String): List<String> {
         val defaults = GeminiApiKeySlot.defaultModelsForProvider(slot.provider)
-        return buildList {
+        val raw = buildList {
             if (slot.customModel.isNotBlank()) add(slot.customModel.trim())
+            // Keep fast flash-lite ahead when preferred model is known slow/overloaded
             if (slot.provider == GeminiApiKeySlot.PROVIDER_GEMINI && preferredModel.startsWith("gemini-")) {
+                val prefQuota = slot.modelQuotas[preferredModel]
+                if (prefQuota?.status == "OVERLOADED" || prefQuota?.status == "ZERO_LIMIT") {
+                    defaults.firstOrNull()?.let { add(it) }
+                }
                 add(preferredModel.trim())
             } else if (preferredModel.isNotBlank() && preferredModel in defaults) {
                 add(preferredModel.trim())
             }
             addAll(defaults)
         }.distinct()
+        return raw.sortedBy { m ->
+            val q = slot.modelQuotas[m]
+            val penalty = when (q?.status) {
+                "OK" -> 0L
+                "OVERLOADED" -> 100_000L
+                "EXHAUSTED" -> 200_000L
+                "ZERO_LIMIT", "INVALID_KEY" -> 300_000L
+                else -> 10_000L
+            }
+            penalty + (modelAvgLatencyMs[m] ?: 4_000L)
+        }
     }
 
     private data class SingleHttpRes(val ok: Boolean, val text: String = "", val code: Int = 0, val error: String = "")

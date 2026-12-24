@@ -667,6 +667,16 @@ object ProSecretsVault {
 
     fun parseRetryAfterMs(errorMsg: String): Long {
         val now = System.currentTimeMillis()
+        val lower = errorMsg.lowercase()
+        // Billing / zero-credit keys stay exhausted until user adds credits or resets manually
+        if (lower.contains("no credits remaining") ||
+            lower.contains("insufficient_quota") ||
+            lower.contains("insufficient balance") ||
+            lower.contains("check your plan and billing") ||
+            lower.contains("exceeded your current quota")
+        ) {
+            return now + 24 * 3600_000L
+        }
         val m = Regex("retry\\s+in\\s+(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+(?:\\.\\d+)?)s)?", RegexOption.IGNORE_CASE)
             .find(errorMsg)
         if (m != null) {
@@ -676,7 +686,7 @@ object ProSecretsVault {
             val totalMs = ((h * 3600L) + (min * 60L) + sec) * 1000L
             if (totalMs > 0L) return now + totalMs
         }
-        return if (errorMsg.lowercase().contains("per day") || errorMsg.lowercase().contains("free_tier_requests")) {
+        return if (lower.contains("per day") || lower.contains("free_tier_requests")) {
             now + 6 * 3600_000L
         } else {
             now + 120_000L

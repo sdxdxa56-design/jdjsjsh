@@ -886,8 +886,8 @@ object ProBrowserManager {
 
             "fill", "type" -> {
                 val elId = action.elId ?: -1
-                if (elId <= 0) return BrowserActionExecResult(false, "MISSING_EL_ID", "NATIVE_SETTER")
-                val raw = evalJs(targetTabId, ProBrowserDomScript.fillElementJs(elId, action.text.orEmpty(), action.submit))
+                if (elId <= 0 && action.label.isBlank()) return BrowserActionExecResult(false, "MISSING_EL_ID", "NATIVE_SETTER")
+                val raw = evalJs(targetTabId, ProBrowserDomScript.fillElementJs(elId, action.text.orEmpty(), action.submit, action.label))
                 val obj = runCatching { JSONObject(unquoteJsString(raw)) }.getOrElse { JSONObject() }
                 val ok = obj.optBoolean("ok", false)
                 if (action.submit && ok) {
@@ -921,7 +921,10 @@ object ProBrowserManager {
                         durationMs = System.currentTimeMillis() - t0,
                         isSecret = true
                     )
-                val raw = evalJs(targetTabId, ProBrowserDomScript.fillElementJs(elId, secretVal, action.submit))
+                val raw = evalJs(
+                    targetTabId,
+                    ProBrowserDomScript.fillElementJs(elId, secretVal, action.submit, "${action.label} $field")
+                )
                 val obj = runCatching { JSONObject(unquoteJsString(raw)) }.getOrElse { JSONObject() }
                 val ok = obj.optBoolean("ok", false)
                 if (action.submit && ok) {

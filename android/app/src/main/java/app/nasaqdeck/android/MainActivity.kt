@@ -60,7 +60,7 @@ class MainActivity : ComponentActivity() {
                     }
                     var allPermsGranted by remember {
                         mutableStateOf(
-                            isAdminFlavor || PermissionsGateHelper.areAllMandatoryGranted(context)
+                            isAdminFlavor || PermissionsGateHelper.canEnterApp(context)
                         )
                     }
                     var resumeTarget by remember { mutableStateOf<ResumeCheckpoint?>(null) }
@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
                     DisposableEffect(lifecycleOwner, isAdminFlavor) {
                         val observer = LifecycleEventObserver { _, event ->
                             if (!isAdminFlavor && event == Lifecycle.Event.ON_RESUME) {
-                                allPermsGranted = PermissionsGateHelper.areAllMandatoryGranted(context)
+                                allPermsGranted = PermissionsGateHelper.canEnterApp(context)
                             }
                         }
                         lifecycleOwner.lifecycle.addObserver(observer)
@@ -95,7 +95,7 @@ class MainActivity : ComponentActivity() {
                     if (!isAdminFlavor && !allPermsGranted) {
                         PermissionsGateScreen(
                             onAllPermissionsVerified = {
-                                allPermsGranted = PermissionsGateHelper.areAllMandatoryGranted(context)
+                                allPermsGranted = PermissionsGateHelper.canEnterApp(context)
                                 if (allPermsGranted) {
                                     NasaqFirebaseMessagingService.subscribeAllUsersTopic(context)
                                 }

@@ -1,0 +1,29 @@
+{
+  "name": "نَسَق دِك | NasaqDeck",
+  "short_name": "NasaqDeck",
+  "description": "أدوات أندرويد يومية: مشغل فيديو بمؤقت قفل الشاشة، منبه مهام برنين المكالمة، ماسح مباشر بدون حفظ صور، قارئ PDF صوتي عربي، مؤقت عائم، وبوابة Wi-Fi/MikroTik.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#08111B",
+  "theme_color": "#08111B",
+  "icons": [
+    {
+      "src": "./assets/favicon-48x48.png",
+      "sizes": "48x48",
+      "type": "image/png"
+    },
+    {
+      "src": "./assets/favicon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./assets/nasaqdeck-icon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
