@@ -2,8 +2,12 @@
 
 package app.nasaqdeck.android
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -68,23 +72,56 @@ class MainActivity : ComponentActivity() {
                     var showDeveloperAbout by remember { mutableStateOf(false) }
                     var forceUpdateConfig by remember { mutableStateOf<ForceUpdateConfig?>(null) }
 
-                    // Re-check permissions on resume in case a system permission was revoked
+                    var lastForceCheckMs by remember { mutableLongStateOf(0L) }
+
+                    // Re-check permissions & force update on resume + listen for instant FCM refresh broadcasts
                     DisposableEffect(lifecycleOwner, isAdminFlavor) {
                         val observer = LifecycleEventObserver { _, event ->
                             if (!isAdminFlavor && event == Lifecycle.Event.ON_RESUME) {
                                 allPermsGranted = PermissionsGateHelper.canEnterApp(context)
+                                val now = System.currentTimeMillis()
+                                if (now - lastForceCheckMs > 20_000L) {
+                                    lastForceCheckMs = now
+                                    ForceUpdateManager.checkForceUpdate(context, forceFresh = true) { cfg ->
+                                        forceUpdateConfig = if (cfg.required) cfg else null
+                                    }
+                                }
                             }
                         }
                         lifecycleOwner.lifecycle.addObserver(observer)
+
+                        val receiver = if (!isAdminFlavor) {
+                            object : BroadcastReceiver() {
+                                override fun onReceive(ctx: Context?, intent: Intent?) {
+                                    ForceUpdateManager.checkForceUpdate(context, forceFresh = true) { cfg ->
+                                        if (cfg.required) {
+                                            forceUpdateConfig = cfg
+                                        }
+                                    }
+                                }
+                            }.also { r ->
+                                runCatching {
+                                    ContextCompat.registerReceiver(
+                                        context,
+                                        r,
+                                        IntentFilter(ForceUpdateManager.ACTION_FORCE_UPDATE_REFRESH),
+                                        ContextCompat.RECEIVER_NOT_EXPORTED
+                                    )
+                                }
+                            }
+                        } else null
+
                         onDispose {
                             lifecycleOwner.lifecycle.removeObserver(observer)
+                            receiver?.let { r -> runCatching { context.unregisterReceiver(r) } }
                         }
                     }
 
                     LaunchedEffect(Unit) {
                         if (!isAdminFlavor) {
+                            lastForceCheckMs = System.currentTimeMillis()
                             NasaqFirebaseMessagingService.subscribeAllUsersTopic(context)
-                            ForceUpdateManager.checkForceUpdate(context) { cfg ->
+                            ForceUpdateManager.checkForceUpdate(context, forceFresh = true) { cfg ->
                                 if (cfg.required) {
                                     forceUpdateConfig = cfg
                                 }

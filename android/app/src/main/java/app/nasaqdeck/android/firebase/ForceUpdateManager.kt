@@ -42,6 +42,7 @@ object ForceUpdateManager {
 
     private const val PREF_NAME = "nasaq_force_update_prefs"
     private const val KEY_REFRESH_NEEDED = "refresh_needed"
+    const val ACTION_FORCE_UPDATE_REFRESH = "app.nasaqdeck.action.FORCE_UPDATE_REFRESH"
 
     fun markRemoteRefreshNeeded(context: Context) {
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -50,14 +51,27 @@ object ForceUpdateManager {
             .apply()
     }
 
+    private fun consumeRemoteRefreshNeeded(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val needed = prefs.getBoolean(KEY_REFRESH_NEEDED, false)
+        if (needed) {
+            prefs.edit().putBoolean(KEY_REFRESH_NEEDED, false).apply()
+        }
+        return needed
+    }
+
     fun checkForceUpdate(
         context: Context,
+        forceFresh: Boolean = false,
         onResult: (ForceUpdateConfig) -> Unit
     ) {
         if (BuildConfig.DEFAULT_MODULE == "admin") {
             onResult(ForceUpdateConfig(required = false))
             return
         }
+        val remoteFlagged = consumeRemoteRefreshNeeded(context)
+        val fetchNow = forceFresh || remoteFlagged
+
         if (FirebaseApp.getApps(context).isEmpty()) {
             checkRepoManifestFallback(onResult)
             return
@@ -66,7 +80,7 @@ object ForceUpdateManager {
         runCatching {
             val rc = FirebaseRemoteConfig.getInstance()
             val settings = remoteConfigSettings {
-                minimumFetchIntervalInSeconds = 30L
+                minimumFetchIntervalInSeconds = if (fetchNow) 0L else 30L
             }
             rc.setConfigSettingsAsync(settings)
             rc.setDefaultsAsync(
@@ -79,7 +93,12 @@ object ForceUpdateManager {
                     "update_release_notes" to "يتوفر إصدار جديد من نَسَق دِك ويجب التحديث للاستمرار."
                 )
             )
-            rc.fetchAndActivate()
+            val fetchTask = if (fetchNow) {
+                rc.fetch(0L).continueWithTask { rc.activate() }
+            } else {
+                rc.fetchAndActivate()
+            }
+            fetchTask
                 .addOnCompleteListener {
                     val enabled = rc.getBoolean("force_update_enabled")
                     val minCode = rc.getLong("min_required_version_code")
@@ -93,7 +112,7 @@ object ForceUpdateManager {
                     val mustUpdate = enabled && minCode > BuildConfig.VERSION_CODE.toLong()
                     TempDiagnosticsInspector.log(
                         "FORCE_UPDATE",
-                        "RemoteConfig checked (enabled=$enabled, minCode=$minCode, current=${BuildConfig.VERSION_CODE}, required=$mustUpdate)"
+                        "RemoteConfig checked (fresh=$fetchNow, enabled=$enabled, minCode=$minCode, current=${BuildConfig.VERSION_CODE}, required=$mustUpdate)"
                     )
                     if (mustUpdate) {
                         onResult(
@@ -119,10 +138,13 @@ object ForceUpdateManager {
     private fun checkRepoManifestFallback(onResult: (ForceUpdateConfig) -> Unit) {
         CoroutineScope(Dispatchers.IO).launch {
             val result = runCatching {
-                val conn = (URL(UPDATE_MANIFEST_URL).openConnection() as HttpURLConnection).apply {
+                val bustUrl = "$UPDATE_MANIFEST_URL?ts=${System.currentTimeMillis()}"
+                val conn = (URL(bustUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 8_000
                     readTimeout = 8_000
                     useCaches = false
+                    setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
+                    setRequestProperty("Pragma", "no-cache")
                 }
                 if (conn.responseCode !in 200..299) {
                     conn.disconnect()

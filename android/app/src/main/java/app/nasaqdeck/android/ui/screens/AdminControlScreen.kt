@@ -71,8 +71,8 @@ fun AdminControlScreen() {
     var uploadResult by remember { mutableStateOf<String?>(null) }
 
     var forceUpdateEnabled by remember { mutableStateOf(true) }
-    var minVersionCodeText by remember { mutableStateOf("10013") }
-    var latestVersionName by remember { mutableStateOf("1.9.0") }
+    var minVersionCodeText by remember { mutableStateOf("10014") }
+    var latestVersionName by remember { mutableStateOf("1.9.1") }
     var apkDownloadUrl by remember {
         mutableStateOf("https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.0-release.apk")
     }
@@ -473,9 +473,18 @@ fun AdminControlScreen() {
                         OutlinedTextField(
                             value = latestVersionName,
                             onValueChange = { latestVersionName = it },
-                            label = { Text("اسم الإصدار (مثلاً 1.9.0)") },
+                            label = { Text("اسم الإصدار (مثلاً 1.9.1)") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
+                        )
+                    }
+                    val parsedMinCode = minVersionCodeText.toLongOrNull() ?: 0L
+                    if (forceUpdateEnabled && parsedMinCode in 1..10013L) {
+                        Text(
+                            "⚠ تنبيه مهم: رقم 10013 هو إصدار v1.9.0 الحالي. لإجبار مستخدمي v1.9.0 على التحديث يجب أن يكون أقل versionCode أكبر من 10013 (مثلاً 10014 لإصدار 1.9.1).",
+                            color = Color(0xFFFBBF24),
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp
                         )
                     }
 
@@ -514,23 +523,35 @@ fun AdminControlScreen() {
                             configResult = null
                             val state = RemoteForceUpdateState(
                                 forceUpdateEnabled = forceUpdateEnabled,
-                                minRequiredVersionCode = minVersionCodeText.toLongOrNull() ?: 10013L,
-                                latestVersionName = latestVersionName.ifBlank { "1.9.0" },
+                                minRequiredVersionCode = minVersionCodeText.toLongOrNull() ?: 10014L,
+                                latestVersionName = latestVersionName.ifBlank { "1.9.1" },
                                 updateApkUrl = apkDownloadUrl,
                                 apkpureStoreUrl = apkpureStoreUrl,
                                 releaseNotes = releaseNotes
                             )
                             scope.launch {
                                 val res = FirebaseAdminRestClient.publishRemoteConfigForceUpdate(creds, state)
-                                publishingConfig = false
-                                res.onSuccess {
-                                    configResult = if (forceUpdateEnabled) {
-                                        "تم تفعيل ونشر التحديث الإجباري بنجاح ✓ سيظهر للمستخدمين فوراً."
+                                if (res.isSuccess && forceUpdateEnabled) {
+                                    // Automatically push an FCM wake-up alert so active & background devices check immediately!
+                                    val pushRes = FirebaseAdminRestClient.sendBroadcastNotification(
+                                        creds = creds,
+                                        title = "تحديث إجباري متاح — نَسَق دِك ${state.latestVersionName}",
+                                        body = state.releaseNotes.ifBlank { "يتوفر إصدار جديد من نَسَق دِك. افتح التطبيق للتحديث الآن." },
+                                        triggerForceUpdateRefresh = true
+                                    )
+                                    publishingConfig = false
+                                    configResult = if (pushRes.isSuccess) {
+                                        "تم نشر التحديث الإجباري وإرسال تنبيه فوري FCM لجميع المستخدمين ✓ (minCode=${state.minRequiredVersionCode})"
                                     } else {
-                                        "تم إيقاف التحديث الإجباري ونشر الإعدادات ✓"
+                                        "تم نشر التحديث الإجباري على Remote Config ✓ لكن تعذر إرسال تنبيه FCM الفوري: ${pushRes.exceptionOrNull()?.message}"
                                     }
-                                }.onFailure { err ->
-                                    configResult = err.message ?: "فشل النشر"
+                                } else {
+                                    publishingConfig = false
+                                    res.onSuccess {
+                                        configResult = "تم إيقاف التحديث الإجباري ونشر الإعدادات ✓"
+                                    }.onFailure { err ->
+                                        configResult = err.message ?: "فشل النشر"
+                                    }
                                 }
                             }
                         },

@@ -146,7 +146,7 @@ object ProBrowserDomScript {
                         oldEl.removeAttribute('data-nasaq-id');
                     });
                 } catch (_) {}
-                var selectors = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="checkbox"],[role="option"],[contenteditable="true"],[data-testid]';
+                var selectors = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="checkbox"],[role="option"],[role="textbox"],[contenteditable="true"],[data-testid]';
                 var rawEls = document.querySelectorAll(selectors);
                 var items = [];
                 var seen = new Set();
@@ -154,7 +154,7 @@ object ProBrowserDomScript {
                 var vw = Math.max(window.innerWidth || 1, 1);
                 var vh = Math.max(window.innerHeight || 1, 1);
 
-                for (var i = 0; i < rawEls.length && items.length < 155; i++) {
+                for (var i = 0; i < rawEls.length && items.length < 110; i++) {
                     var el = rawEls[i];
                     if (seen.has(el)) continue;
                     var tag = (el.tagName || '').toLowerCase();
@@ -166,7 +166,7 @@ object ProBrowserDomScript {
                     el.setAttribute('data-nasaq-id', String(nextId));
                     var type = (el.getAttribute('type') || '').toLowerCase();
                     var isPass = (tag === 'input' && type === 'password');
-                    var isEditable = tag === 'input' || tag === 'textarea' || tag === 'select' || el.getAttribute('contenteditable') === 'true';
+                    var isEditable = tag === 'input' || tag === 'textarea' || tag === 'select' || el.getAttribute('contenteditable') === 'true' || el.getAttribute('role') === 'textbox';
                     var val = '';
                     if (isPass) {
                         val = el.value ? '[PASSWORD_SET len=' + el.value.length + ']' : '';
@@ -217,13 +217,33 @@ object ProBrowserDomScript {
 
                 var bodyText = ((document.body && document.body.innerText) || '').replace(/\n{3,}/g, '\n\n').replace(/[ \t]+/g, ' ').trim();
                 var lowerBody = bodyText.toLowerCase();
-                var hasCaptcha = !!(
-                    document.querySelector('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare"],.cf-turnstile,.g-recaptcha,.h-captcha') ||
-                    /verify you are human|i am not a robot|security check|captcha|أثبت أنك لست روبوت|التحقق الأمني/.test(lowerBody)
+                var lowerTitle = (document.title || '').toLowerCase();
+                // Strict VISIBLE-only blocking CAPTCHA check (avoids false positives on invisible reCAPTCHA/Turnstile scripts in Render & AI Studio)
+                var hasVisibleCaptchaWidget = false;
+                try {
+                    var capNodes = document.querySelectorAll('iframe[src*="recaptcha/api2/bframe"],iframe[src*="hcaptcha.com"],iframe[src*="challenges.cloudflare.com"],div.cf-turnstile,div.g-recaptcha,div.h-captcha');
+                    for (var ci = 0; ci < capNodes.length; ci++) {
+                        var cn = capNodes[ci];
+                        var cs = window.getComputedStyle(cn);
+                        if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.2) continue;
+                        var cr = cn.getBoundingClientRect();
+                        // Ignore tiny invisible badges (bottom-right reCAPTCHA badge ~70x60)
+                        if (cr.width >= 180 && cr.height >= 70 && cr.bottom > 0 && cr.top < vh) {
+                            // Ensure it's not hidden inside a closed badge wrapper
+                            if (cn.closest('.grecaptcha-badge')) continue;
+                            hasVisibleCaptchaWidget = true;
+                            break;
+                        }
+                    }
+                } catch (_) {}
+                var isInterstitialChallenge = (
+                    /just a moment\.\.\.|verify you are human|attention required|checking your browser/.test(lowerTitle) ||
+                    (lowerBody.length < 1100 && /verify you are human|i am not a robot|checking your browser before accessing|complete the security check|أثبت أنك لست روبوت/.test(lowerBody))
                 );
+                var hasCaptcha = !!(hasVisibleCaptchaWidget || isInterstitialChallenge);
                 var hasOtp = !!(
                     document.querySelector('input[autocomplete="one-time-code"],input[name*="otp" i],input[name*="totp" i],input[name*="2fa" i]') ||
-                    /two-factor|verification code|enter the code|6-digit code|رمز التحقق|المصادقة الثنائية|كود التحقق/.test(lowerBody)
+                    (lowerBody.length < 1800 && /two-factor|enter the verification code|6-digit code|رمز التحقق|المصادقة الثنائية/.test(lowerBody))
                 );
 
                 // Lightweight DOM state hash
@@ -250,7 +270,7 @@ object ProBrowserDomScript {
                     hasCaptcha: hasCaptcha,
                     hasOtp: hasOtp,
                     consoleErrors: (window.__nasaqErrors || []).slice(-8),
-                    visibleText: bodyText.slice(0, 3200),
+                    visibleText: bodyText.slice(0, 2200),
                     elements: items
                 });
             } catch (e) {
@@ -362,7 +382,7 @@ object ProBrowserDomScript {
                     return !node.disabled && !node.readOnly;
                 }
                 if (t === 'textarea') return !node.disabled && !node.readOnly;
-                return node.getAttribute && (node.getAttribute('contenteditable') === 'true' || node.isContentEditable);
+                return node.getAttribute && (node.getAttribute('contenteditable') === 'true' || node.getAttribute('role') === 'textbox' || node.isContentEditable);
             }
             function isVis(node) {
                 if (!node || !node.getBoundingClientRect) return false;
@@ -381,28 +401,31 @@ object ProBrowserDomScript {
                     if (isRealEditable(linked)) { el = linked; resolvedMethod = 'LABEL_FOR_FALLBACK'; }
                 }
                 if (!isRealEditable(el) && el.querySelector) {
-                    var inner = el.querySelector('input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]),textarea,[contenteditable="true"]');
+                    var inner = el.querySelector('input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]),textarea,[contenteditable="true"],[role="textbox"]');
                     if (isRealEditable(inner) && isVis(inner)) { el = inner; resolvedMethod = 'CHILD_INPUT_FALLBACK'; }
                 }
             }
-            // If still missing or non-editable (e.g., stale ID after modal opened), match live editable inputs in dialog/page
+            // If still missing or non-editable (e.g., AI Studio prompt box / stale modal ID), match live editable inputs
             if (!isRealEditable(el)) {
                 var fb = ($quotedLbl || '').toLowerCase();
                 var scope = document.querySelector('[role="dialog"], dialog[open], .modal.show, .modal-dialog') || document;
-                var cands = scope.querySelectorAll('input,textarea,[contenteditable="true"]');
+                var cands = scope.querySelectorAll('textarea,input,[contenteditable="true"],[role="textbox"]');
                 var best = null, bestScore = 0;
                 var wantSecret = /value|secret|token|password|api.?key|قيمة|القيمة|سر|توكن|كلمة|مرور|مفتاح سري/.test(fb);
                 var wantKeyName = /name|key|env|var|اسم|متغير|عنوان|email|بريد|user/.test(fb) && !wantSecret;
+                var wantChat = /prompt|chat|message|ask|type|طلب|رسالة|دردشة|محادثة|نموذج|إرسال|اكتب/.test(fb);
                 for (var i = 0; i < cands.length; i++) {
                     var c = cands[i];
                     if (!isRealEditable(c) || !isVis(c)) continue;
+                    var ct = (c.tagName || '').toLowerCase();
                     var tp = (c.getAttribute('type') || '').toLowerCase();
                     var meta = ((c.getAttribute('placeholder') || '') + ' ' + (c.getAttribute('name') || '') + ' ' + (c.getAttribute('aria-label') || '') + ' ' + (c.id || '')).toLowerCase();
                     var score = 10;
                     if (wantSecret && (tp === 'password' || /value|secret|token|password|key/.test(meta))) score += 60;
                     if (wantKeyName && (tp === 'text' || tp === 'email' || /name|key|var|email|user/.test(meta))) score += 55;
+                    if (wantChat && (ct === 'textarea' || c.getAttribute('role') === 'textbox' || c.getAttribute('contenteditable') === 'true' || /prompt|ask|message|chat|build|describe|type/.test(meta))) score += 70;
                     if (scope !== document) score += 20;
-                    if ((c.value || '').trim() === '') score += 8;
+                    if ((c.value || c.innerText || '').trim() === '') score += 8;
                     if (score > bestScore) { bestScore = score; best = c; }
                 }
                 if (best && bestScore >= 60) {
@@ -541,6 +564,80 @@ object ProBrowserDomScript {
                 try { el.form.requestSubmit(); } catch (_) {}
             }
             return JSON.stringify({ ok: true, reason: 'OK', method: 'DISPATCH_ENTER', label: (el && el.tagName) || 'BODY' });
+        })();
+    """.trimIndent()
+
+    // In-place live DOM translation without reloading the page (preserves sessions, login, AI Studio, GitHub, Render!)
+    val COLLECT_TRANSLATE_NODES_JS = """
+        (function() {
+            try {
+                if (window.__nasaqTranslated && Array.isArray(window.__nasaqOrigNodes)) {
+                    return JSON.stringify({ alreadyTranslated: true, texts: [] });
+                }
+                var skipTags = { SCRIPT:1, STYLE:1, NOSCRIPT:1, CODE:1, PRE:1, TEXTAREA:1, INPUT:1, SELECT:1, SVG:1, PATH:1, KBD:1 };
+                var walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT, null, false);
+                var nodes = [];
+                var texts = [];
+                var cur;
+                var totalChars = 0;
+                while ((cur = walker.nextNode()) && nodes.length < 240 && totalChars < 12000) {
+                    var parent = cur.parentElement;
+                    if (!parent) continue;
+                    if (skipTags[parent.tagName]) continue;
+                    if (parent.closest && parent.closest('[contenteditable="true"],[role="textbox"],pre,code,script,style,.monaco-editor,.cm-editor')) continue;
+                    var raw = cur.nodeValue || '';
+                    var trimmed = raw.trim();
+                    if (trimmed.length < 2) continue;
+                    // Only translate strings containing Latin/non-Arabic letters (skip pure numbers/symbols/already Arabic)
+                    if (!/[A-Za-zÀ-ÿ\u0400-\u04FF\u4E00-\u9FFF]/.test(trimmed)) continue;
+                    if (/^[0-9\s.,:\/\-_@#\$%\^&\*\(\)\[\]\{\}=+<>!?|]+$/.test(trimmed)) continue;
+                    nodes.push({ node: cur, orig: raw, lead: raw.match(/^\s*/)[0], trail: raw.match(/\s*$/)[0] });
+                    texts.push(trimmed.slice(0, 320));
+                    totalChars += trimmed.length;
+                }
+                window.__nasaqOrigNodes = nodes;
+                return JSON.stringify({ alreadyTranslated: false, texts: texts });
+            } catch (e) {
+                return JSON.stringify({ alreadyTranslated: false, texts: [], error: String(e) });
+            }
+        })();
+    """.trimIndent()
+
+    fun applyTranslationsJs(translatedArrayJson: String): String = """
+        (function() {
+            try {
+                var arr = $translatedArrayJson;
+                var nodes = window.__nasaqOrigNodes || [];
+                var n = Math.min(arr.length, nodes.length);
+                var applied = 0;
+                for (var i = 0; i < n; i++) {
+                    var t = arr[i];
+                    if (t && nodes[i] && nodes[i].node) {
+                        nodes[i].node.nodeValue = (nodes[i].lead || '') + t + (nodes[i].trail || '');
+                        applied++;
+                    }
+                }
+                window.__nasaqTranslated = applied > 0;
+                return JSON.stringify({ ok: true, applied: applied });
+            } catch (e) {
+                return JSON.stringify({ ok: false, error: String(e) });
+            }
+        })();
+    """.trimIndent()
+
+    val RESTORE_TRANSLATIONS_JS = """
+        (function() {
+            try {
+                var nodes = window.__nasaqOrigNodes || [];
+                for (var i = 0; i < nodes.length; i++) {
+                    if (nodes[i] && nodes[i].node) nodes[i].node.nodeValue = nodes[i].orig;
+                }
+                window.__nasaqOrigNodes = [];
+                window.__nasaqTranslated = false;
+                return JSON.stringify({ ok: true });
+            } catch (e) {
+                return JSON.stringify({ ok: false, error: String(e) });
+            }
         })();
     """.trimIndent()
 }

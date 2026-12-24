@@ -48,7 +48,8 @@ data class BrowserTabInfo(
     val desktopMode: Boolean = false,
     val consoleErrorCount: Int = 0,
     val lastHttpError: String? = null,
-    val isGoogleBlocked: Boolean = false
+    val isGoogleBlocked: Boolean = false,
+    val isTranslated: Boolean = false
 )
 
 data class BrowserAction(
@@ -554,18 +555,99 @@ object ProBrowserManager {
         val tab = tabsMap[tabId] ?: return
         val cur = tab.info.url.trim()
         if (cur.isBlank() || cur == "about:blank") return
-        val parsed = runCatching { android.net.Uri.parse(cur) }.getOrNull() ?: return
-        val host = parsed.host.orEmpty().lowercase()
-        // If already on Google Translate, toggle back to the original page URL
+
+        // Toggle back to original text instantly without reloading
+        if (tab.info.isTranslated) {
+            tab.webView.evaluateJavascript(ProBrowserDomScript.RESTORE_TRANSLATIONS_JS, null)
+            tab.info = tab.info.copy(isTranslated = false)
+            emitTabs()
+            return
+        }
+
+        // Legacy fallback if user manually navigated to translate.google.com
+        val parsed = runCatching { android.net.Uri.parse(cur) }.getOrNull()
+        val host = parsed?.host.orEmpty().lowercase()
         if (host.contains("translate.google.") || host.endsWith(".translate.goog")) {
-            val origParam = parsed.getQueryParameter("u")
+            val origParam = parsed?.getQueryParameter("u")
             if (!origParam.isNullOrBlank()) {
                 navigate(tabId, origParam)
                 return
             }
         }
-        val encoded = java.net.URLEncoder.encode(cur, "UTF-8")
-        navigate(tabId, "https://translate.google.com/translate?sl=auto&tl=ar&u=$encoded")
+
+        // True live in-place DOM translation (ZERO page reload — keeps AI Studio / GitHub / Render session intact!)
+        tab.webView.evaluateJavascript(ProBrowserDomScript.COLLECT_TRANSLATE_NODES_JS) { raw ->
+            val clean = unquoteJsString(raw)
+            val obj = runCatching { JSONObject(clean) }.getOrNull() ?: return@evaluateJavascript
+            if (obj.optBoolean("alreadyTranslated", false)) {
+                tab.webView.evaluateJavascript(ProBrowserDomScript.RESTORE_TRANSLATIONS_JS, null)
+                tab.info = tab.info.copy(isTranslated = false)
+                emitTabs()
+                return@evaluateJavascript
+            }
+            val arr = obj.optJSONArray("texts") ?: return@evaluateJavascript
+            if (arr.length() == 0) return@evaluateJavascript
+            val originals = (0 until arr.length()).map { arr.optString(it, "") }
+
+            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                val translated = translateBatchInPlace(originals)
+                val outArr = org.json.JSONArray()
+                translated.forEach { outArr.put(it) }
+                withContext(Dispatchers.Main) {
+                    val liveTab = tabsMap[tabId] ?: return@withContext
+                    liveTab.webView.evaluateJavascript(
+                        ProBrowserDomScript.applyTranslationsJs(outArr.toString())
+                    ) {
+                        liveTab.info = liveTab.info.copy(isTranslated = true)
+                        emitTabs()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun translateBatchInPlace(texts: List<String>): List<String> {
+        val result = texts.toMutableList()
+        val delim = "\n||NQ||\n"
+        var idx = 0
+        while (idx < texts.size) {
+            val batch = mutableListOf<String>()
+            var chars = 0
+            val start = idx
+            while (idx < texts.size && batch.size < 20 && chars + texts[idx].length < 1800) {
+                batch.add(texts[idx])
+                chars += texts[idx].length + delim.length
+                idx++
+            }
+            if (batch.isEmpty()) break
+            val joined = batch.joinToString(delim)
+            val translatedJoined = runCatching {
+                val q = java.net.URLEncoder.encode(joined, "UTF-8")
+                val url = java.net.URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ar&dt=t&q=$q")
+                val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 6_000
+                    readTimeout = 8_000
+                    setRequestProperty("User-Agent", "Mozilla/5.0")
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                val root = org.json.JSONArray(body)
+                val segs = root.optJSONArray(0) ?: return@runCatching joined
+                buildString {
+                    for (s in 0 until segs.length()) {
+                        append(segs.optJSONArray(s)?.optString(0).orEmpty())
+                    }
+                }
+            }.getOrDefault(joined)
+            val parts = translatedJoined.split(Regex("\\s*\\|\\|\\s*NQ\\s*\\|\\|\\s*"))
+            if (parts.size == batch.size) {
+                for (k in batch.indices) {
+                    val v = parts[k].trim()
+                    if (v.isNotBlank()) result[start + k] = v
+                }
+            }
+        }
+        return result
     }
 
     fun isTranslatedUrl(url: String): Boolean {

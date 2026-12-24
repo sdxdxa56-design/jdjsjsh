@@ -22,6 +22,9 @@ import app.nasaqdeck.android.alarm.FullScreenAlarmActivity
 import app.nasaqdeck.android.alarm.TaskAlarmScheduler
 import app.nasaqdeck.android.data.DailyTaskItem
 import app.nasaqdeck.android.data.NasaqStorage
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.nasaqdeck.android.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -70,10 +73,43 @@ fun TasksAlarmScreen() {
                         Text("إضافة مهمة بمنبه رنين المكالمات", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     }
                     Text(
-                        "عند حلول اليوم والتاريخ والوقت، يغطي التنبيه الشاشة ويرن بنغمة مكالمات الهاتف متواصلاً حتى تضغط إيقاف.",
+                        "عند حلول اليوم والتاريخ والوقت، يغطي التنبيه الشاشة ويرن بأقصى صوت متخطياً وضع الصامت والاهتزاز وعدم الإزعاج حتى تضغط إيقاف.",
                         color = NasaqMuted,
                         fontSize = 12.sp
                     )
+
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    var canBypassDnd by remember { mutableStateOf(TaskAlarmScheduler.canBypassDnd(context)) }
+                    DisposableEffect(lifecycleOwner) {
+                        val obs = LifecycleEventObserver { _, ev ->
+                            if (ev == Lifecycle.Event.ON_RESUME) {
+                                canBypassDnd = TaskAlarmScheduler.canBypassDnd(context)
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(obs)
+                        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (canBypassDnd) "تخطي الصامت وعدم الإزعاج (DND): مفعّل ✓"
+                            else "فعّل صلاحية عدم الإزعاج لتخطي الصامت بالكامل",
+                            color = if (canBypassDnd) Color(0xFF34D399) else NasaqGold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!canBypassDnd) {
+                            TextButton(
+                                onClick = { TaskAlarmScheduler.openDndPermissionSettings(context) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text("تفعيل الآن", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
 
                     OutlinedTextField(
                         value = titleInput,

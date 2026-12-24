@@ -162,12 +162,16 @@ object ProAiProviderRouter {
                         quotaNotices.add("🟠 انتهت حصة نموذج ($model) على مفتاح «${slot.label}»" + if (rem.isNotBlank()) " (يعود بعد $rem)" else "")
                     }
                     rawRes.code == 503 || lower.contains("high demand") || lower.contains("overloaded") -> {
+                        val pen = elapsed.coerceAtLeast(12_000L)
+                        modelAvgLatencyMs[model] = maxOf(modelAvgLatencyMs[model] ?: 0L, pen)
                         val coolMs = System.currentTimeMillis() + 600_000L // 10 min cooldown so overloaded models stay skipped all session
                         ProSecretsVault.markModelQuota(context, slot.id, model, "OVERLOADED", "503 High Demand", coolMs)
                         attempts.add(AiAttemptTrace(slot.provider, slot.label, model, "OVERLOADED_503", 503, elapsed, "Cooldown 10m"))
                         quotaNotices.add("⏳ نموذج $model مزدحم مؤقتاً (503) — تم تخطيه 10 دقائق والانتقال لنموذج أسرع")
                     }
                     lower.contains("timeout") || lower.contains("sockettimeout") -> {
+                        val pen = elapsed.coerceAtLeast(15_000L)
+                        modelAvgLatencyMs[model] = maxOf(modelAvgLatencyMs[model] ?: 0L, pen)
                         val coolMs = System.currentTimeMillis() + 480_000L // 8 min cooldown so slow models don't waste 11s every step
                         ProSecretsVault.markModelQuota(context, slot.id, model, "OVERLOADED", "Timeout", coolMs)
                         attempts.add(AiAttemptTrace(slot.provider, slot.label, model, "TIMEOUT", 0, elapsed, err.take(80)))

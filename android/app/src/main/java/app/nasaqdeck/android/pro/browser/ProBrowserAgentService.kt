@@ -199,6 +199,9 @@ class ProBrowserAgentService : Service() {
             var lastActionFailed = false
             var unchangedScrollStreak = 0
             var lastScrollDir = ""
+            val recentTabSwitches = ArrayDeque<String>()
+            val visitedTabSummaries = LinkedHashMap<String, String>()
+            var blockedSwitchInRow = 0
 
             try {
                 for (step in 1..maxSteps) {
@@ -219,6 +222,8 @@ class ProBrowserAgentService : Service() {
                         includeScreenshot = needShot
                     )
                     lastUrl = dom.url
+                    visitedTabSummaries[dom.tabId] = "${dom.title.take(45)} (${dom.url.take(80)})" +
+                        if (dom.elementCount > 0) " [${dom.elementCount} عنصر]" else ""
 
                     // Stop immediately if Google blocks embedded WebView login (saves quota & gives honest Chrome fallback)
                     if (ProBrowserManager.isGoogleSignInRejectedUrl(dom.url)) {
@@ -275,6 +280,12 @@ class ProBrowserAgentService : Service() {
                     val stepPrompt = buildString {
                         appendLine("المهمة المطلوبة من المستخدم: $goal")
                         appendLine("الخطوة الحالية: $step من $maxSteps")
+                        if (visitedTabSummaries.size >= 2) {
+                            appendLine("التبويبات التي تمت زيارتها بالفعل (لا ترجع لها إلا لضرورة قصوى):")
+                            visitedTabSummaries.entries.forEach { (tid, desc) ->
+                                appendLine("  - $tid: $desc")
+                            }
+                        }
                         if (lastFeedback.isNotBlank()) appendLine("نتيجة الخطوة السابقة: $lastFeedback")
                         if (!loopWarn.isNullOrBlank()) appendLine(loopWarn)
                     }
@@ -437,6 +448,47 @@ class ProBrowserAgentService : Service() {
                         } else if (aType != "wait_ms") {
                             unchangedScrollStreak = 0
                             lastScrollDir = ""
+                        }
+
+                        // Hard anti-tab-ping-pong circuit breaker (stops GitHub <-> Render infinite loop)
+                        if (aType == "switch_tab") {
+                            val targetId = act.tabId.orEmpty().trim()
+                            val projected = recentTabSwitches.toMutableList().apply {
+                                if (targetId.isNotBlank()) add(targetId)
+                            }
+                            val tail4 = projected.takeLast(4)
+                            val oscillating = tail4.size == 4 && tail4.toSet().size == 2 &&
+                                tail4[0] == tail4[2] && tail4[1] == tail4[3]
+                            if (oscillating || blockedSwitchInRow >= 2) {
+                                blockedSwitchInRow++
+                                val blockMsg = "⛔ تم منع التبديل المتكرر للتبويب ($targetId) لكسر حلقة التنقل اللانهائية بين تبويبين! ابقَ في التبويب الحالي (${dom.tabId}) ونفّذ الإجراء مباشرة (Settings/Save/Deploy) أو استدعِ done/need_user_help."
+                                logs.add(blockMsg)
+                                ProBrowserTraceRecorder.recordAction(
+                                    applicationContext, runId, step, "switch_tab", act.label.ifBlank { targetId },
+                                    false, "TAB_PING_PONG_BLOCKED", "BREAKER", 0L, dom.domHash, dom.domHash,
+                                    details = targetId
+                                )
+                                TempDiagnosticsInspector.logWarn("PRO_BROWSER_ACT", "Blocked tab ping-pong S$step -> $targetId")
+                                if (blockedSwitchInRow >= 3) {
+                                    val helpMsg = "توقف المتصفح الذكي لتجنب حلقة تبديل متكررة بين تبويبين. راجع التبويب المفتوح حالياً وأعطني توجيهاً مباشراً لإكمال الخطوة."
+                                    ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "⏸ $helpMsg", stepIndex = step))
+                                    ProBrowserManager.updateAgentState {
+                                        it.copy(status = BrowserAgentRunStatus.PAUSED_USER_HELP, statusMessage = "توقف: حلقة تبديل تبويبات", pauseReason = helpMsg)
+                                    }
+                                    sendCompletionAlert("⏸ متصفح نَسَق دِك ينتظر توجيهك", helpMsg)
+                                    finalStatus = "PAUSED_USER_HELP"
+                                    finalSummary = helpMsg
+                                    pausedForHelp = true
+                                    stopNow = true
+                                }
+                                break
+                            }
+                            if (targetId.isNotBlank()) {
+                                recentTabSwitches.addLast(targetId)
+                                while (recentTabSwitches.size > 6) recentTabSwitches.removeFirst()
+                            }
+                        } else if (aType !in setOf("wait_ms", "save_memory")) {
+                            blockedSwitchInRow = 0
                         }
 
                         val res = ProBrowserManager.executeAction(applicationContext, effectiveAct, dom.domHash)

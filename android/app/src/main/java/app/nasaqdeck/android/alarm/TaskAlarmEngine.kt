@@ -8,10 +8,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -143,6 +145,26 @@ object TaskAlarmScheduler {
             TempDiagnosticsInspector.logError("GRACEFUL_EXIT", "Failed scheduling graceful exit alarm", err)
         }
     }
+
+    fun canBypassDnd(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.isNotificationPolicyAccessGranted
+        } else {
+            true
+        }
+    }
+
+    fun openDndPermissionSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching {
+                val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }
+        }
+    }
 }
 
 class TaskAlarmReceiver : BroadcastReceiver() {
@@ -174,7 +196,8 @@ class TaskAlarmReceiver : BroadcastReceiver() {
             .setContentTitle(if (mode == "graceful_exit") "مكالمة واردة: $title" else "تنبيه مهمة: $title")
             .setContentText(notes.ifBlank { "اضغط لفتح التنبيه وإيقاف الرنين" })
             .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setCategory(if (mode == "graceful_exit") NotificationCompat.CATEGORY_CALL else NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setFullScreenIntent(fullScreenPi, true)
             .build()
@@ -199,6 +222,10 @@ class BootRescheduleReceiver : BroadcastReceiver() {
 class FullScreenAlarmActivity : ComponentActivity() {
     private var mediaPlayer: MediaPlayer? = null
     private var vibrator: Vibrator? = null
+    private var savedAlarmVolume: Int? = null
+    private var savedRingerMode: Int? = null
+    private var savedInterruptionFilter: Int? = null
+    private var audioRestored = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -319,23 +346,50 @@ class FullScreenAlarmActivity : ComponentActivity() {
     }
 
     private fun startContinuousRingtone() {
+        audioRestored = false
+        // Temporarily override DND, silent mode, and low alarm volume so scheduled alarms ALWAYS ring loudly
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && nm.isNotificationPolicyAccessGranted) {
+                savedInterruptionFilter = nm.currentInterruptionFilter
+                if (nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL) {
+                    nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
+                }
+                savedRingerMode = am.ringerMode
+                if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) {
+                    am.ringerMode = AudioManager.RINGER_MODE_NORMAL
+                }
+            }
+            savedAlarmVolume = am.getStreamVolume(AudioManager.STREAM_ALARM)
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+            if (maxVol > 0) {
+                am.setStreamVolume(AudioManager.STREAM_ALARM, maxVol, 0)
+            }
+        }.onFailure { err ->
+            TempDiagnosticsInspector.logWarn("RINGTONE", "Volume/DND boost skipped: ${err.message}")
+        }
+
         runCatching {
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
             mediaPlayer = MediaPlayer().apply {
                 setDataSource(applicationContext, uri)
                 setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                        .setUsage(AudioAttributes.USAGE_ALARM)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .setFlags(AudioAttributes.FLAG_AUDIBILITY_ENFORCED)
                         .build()
                 )
+                setVolume(1.0f, 1.0f)
                 isLooping = true
                 prepare()
                 start()
             }
         }.onFailure { err ->
-            TempDiagnosticsInspector.logError("RINGTONE", "Unable to start device ringtone", err)
+            TempDiagnosticsInspector.logError("RINGTONE", "Unable to start alarm ringtone", err)
         }
 
         runCatching {
@@ -347,7 +401,10 @@ class FullScreenAlarmActivity : ComponentActivity() {
             }
             val pattern = longArrayOf(0, 700, 500, 700, 900)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
+                vibrator?.vibrate(
+                    VibrationEffect.createWaveform(pattern, 0),
+                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
+                )
             } else {
                 @Suppress("DEPRECATION")
                 vibrator?.vibrate(pattern, 0)
@@ -362,6 +419,22 @@ class FullScreenAlarmActivity : ComponentActivity() {
         }
         mediaPlayer = null
         runCatching { vibrator?.cancel() }
+
+        if (!audioRestored) {
+            audioRestored = true
+            runCatching {
+                val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                savedAlarmVolume?.let { am.setStreamVolume(AudioManager.STREAM_ALARM, it, 0) }
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && nm.isNotificationPolicyAccessGranted) {
+                    savedRingerMode?.let { am.ringerMode = it }
+                    savedInterruptionFilter?.let { nm.setInterruptionFilter(it) }
+                }
+            }
+            savedAlarmVolume = null
+            savedRingerMode = null
+            savedInterruptionFilter = null
+        }
     }
 
     override fun onDestroy() {

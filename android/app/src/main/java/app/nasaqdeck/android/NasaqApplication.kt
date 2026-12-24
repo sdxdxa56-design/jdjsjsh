@@ -3,6 +3,8 @@ package app.nasaqdeck.android
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import androidx.multidex.MultiDexApplication
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
@@ -31,13 +33,24 @@ class NasaqApplication : MultiDexApplication() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
+            val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            val alarmAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .setFlags(AudioAttributes.FLAG_AUDIBILITY_ENFORCED)
+                .build()
+
             val alarmChannel = NotificationChannel(
                 CHANNEL_TASK_ALARM,
-                "منبه المهام والمكالمات",
+                "منبه المهام والمكالمات (يتخطى الصامت)",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "إشعارات المهام اليومية بملء الشاشة ونغمة الرنين"
+                description = "إشعارات المهام اليومية بملء الشاشة ونغمة الرنين حتى في وضع الصامت وعدم الإزعاج"
                 enableVibration(true)
+                setBypassDnd(true)
+                setSound(alarmSound, alarmAttrs)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
             }
 
             val timerChannel = NotificationChannel(
@@ -105,7 +118,7 @@ class NasaqApplication : MultiDexApplication() {
     }
 
     companion object {
-        const val CHANNEL_TASK_ALARM = "nasaq_task_alarm_v1"
+        const val CHANNEL_TASK_ALARM = "nasaq_task_alarm_v2"
         const val CHANNEL_OVERLAY_TIMER = "nasaq_overlay_timer_v1"
         const val CHANNEL_SCREENSHOT_TAG = "nasaq_screenshot_tag_v1"
         const val CHANNEL_ANNOUNCEMENTS = "nasaq_announcements_v1"

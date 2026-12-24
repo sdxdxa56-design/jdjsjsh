@@ -175,20 +175,20 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
                                 .heightIn(min = 38.dp, max = 42.dp)
                         )
 
-                        // One-tap Translate Page to Arabic (like Google Chrome!)
-                        val isTranslated = activeTab?.let { ProBrowserManager.isTranslatedUrl(it.url) } == true
+                        // One-tap LIVE in-place Translate Page to Arabic (ZERO reload — keeps sessions alive!)
+                        val isTranslated = activeTab?.let { it.isTranslated || ProBrowserManager.isTranslatedUrl(it.url) } == true
                         IconButton(
                             onClick = {
                                 activeTab?.let {
                                     ProBrowserManager.translateTabToArabic(it.id)
-                                    toastMsg = if (isTranslated) "العودة للصفحة الأصلية..." else "جاري ترجمة الصفحة إلى العربية..."
+                                    toastMsg = if (isTranslated) "تمت استعادة النص الأصلي بدون إعادة تحميل" else "جاري ترجمة الصفحة فوراً بدون إعادة تحميل..."
                                 }
                             },
                             modifier = Modifier.size(30.dp)
                         ) {
                             Icon(
                                 Icons.Default.Translate,
-                                contentDescription = "ترجمة للعربية",
+                                contentDescription = "ترجمة فورية للعربية",
                                 tint = if (isTranslated) Color(0xFF34D399) else NasaqMuted,
                                 modifier = Modifier.size(17.dp)
                             )
@@ -431,10 +431,20 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                     ) {
                         IconButton(
-                            onClick = { activeTab?.let { ProBrowserManager.translateTabToArabic(it.id) } },
+                            onClick = {
+                                activeTab?.let {
+                                    ProBrowserManager.translateTabToArabic(it.id)
+                                    toastMsg = if (it.isTranslated) "↩ تمت استعادة النص الأصلي بدون إعادة تحميل" else "🌐 جاري ترجمة الصفحة فورياً بدون إعادة تحميل..."
+                                }
+                            },
                             modifier = Modifier.size(30.dp)
                         ) {
-                            Icon(Icons.Default.Translate, contentDescription = "ترجمة", tint = NasaqGold, modifier = Modifier.size(16.dp))
+                            Icon(
+                                Icons.Default.Translate,
+                                contentDescription = "ترجمة",
+                                tint = if (activeTab?.isTranslated == true) Color(0xFF34D399) else NasaqGold,
+                                modifier = Modifier.size(16.dp)
+                            )
                         }
                         IconButton(
                             onClick = { chromeFullscreen = false },

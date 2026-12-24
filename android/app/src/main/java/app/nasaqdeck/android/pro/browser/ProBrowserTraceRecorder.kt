@@ -50,6 +50,11 @@ object ProBrowserTraceRecorder {
     @Volatile
     private var repeatStreak: Int = 0
 
+    private val recentTabSwitches = ArrayDeque<String>()
+
+    @Volatile
+    private var tabPingPongWarning: String? = null
+
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
@@ -61,6 +66,8 @@ object ProBrowserTraceRecorder {
         lastActionSig = ""
         lastDomHash = ""
         repeatStreak = 0
+        recentTabSwitches.clear()
+        tabPingPongWarning = null
 
         val runs = loadRuns(context)
         val obj = JSONObject().apply {
@@ -178,6 +185,25 @@ object ProBrowserTraceRecorder {
         lastActionSig = sig
         lastDomHash = domHashBefore
 
+        var isTabPingPong = false
+        if (actionType.lowercase() == "switch_tab") {
+            val targetKey = (details.ifBlank { label }).take(32)
+            recentTabSwitches.addLast(targetKey)
+            while (recentTabSwitches.size > 6) recentTabSwitches.removeFirst()
+            if (recentTabSwitches.size >= 4) {
+                val tail = recentTabSwitches.takeLast(4)
+                val distinct = tail.toSet()
+                if (distinct.size == 2 && tail[0] == tail[2] && tail[1] == tail[3]) {
+                    isTabPingPong = true
+                    tabPingPongWarning = "تحذير مراقبة حرج (TAB_PING_PONG): تبدّل ذهاباً وإياباً بين تبويبين (${distinct.joinToString(" ↔ ")})! توقف عن التبديل، استخدم save_memory لما وجدته، وأكمل العمل في التبويب الحالي."
+                }
+            }
+        } else if (actionType.lowercase() !in setOf("wait_ms", "save_memory")) {
+            if (recentTabSwitches.isNotEmpty() && actionType.lowercase() in setOf("click", "fill", "fill_secret", "navigate_url")) {
+                tabPingPongWarning = null
+            }
+        }
+
         mutateRun(context, runId) { run ->
             val steps = run.optJSONArray("steps") ?: JSONArray().also { run.put("steps", it) }
             val st = findOrCreateStep(steps, step)
@@ -208,6 +234,7 @@ object ProBrowserTraceRecorder {
             if (!ok) anomalies.put("S$step FAIL $actionType [$reasonCode]: ${label.take(45)}")
             if (durationMs >= SLOW_ACTION_MS) anomalies.put("S$step SLOW_ACT $actionType (${durationMs}ms)")
             if (repeated && repeatStreak >= 1) anomalies.put("S$step LOOP_WARNING: repeated $actionType ($label) on unchanged DOM")
+            if (isTabPingPong) anomalies.put("S$step TAB_PING_PONG: oscillating between two tabs (${recentTabSwitches.toSet().joinToString(" <-> ")})")
             if (ok && reasonCode == "SCREEN_UNCHANGED" && (actionType == "scroll" || actionType == "click")) {
                 anomalies.put("S$step UNCHANGED after $actionType (${label.take(35)})")
             }
@@ -236,15 +263,20 @@ object ProBrowserTraceRecorder {
         }
     }
 
-    fun getLoopWarning(): String? = if (repeatStreak >= 1 && lastActionSig.isNotBlank()) {
-        "تحذير مراقبة: تكررت نفس الحركة ($lastActionSig) بدون تغيّر في الصفحة. غيّر الأسلوب (مرّر، بدّل التبويب، أو اختر عنصراً آخر)."
-    } else null
+    fun getLoopWarning(): String? = when {
+        !tabPingPongWarning.isNullOrBlank() -> tabPingPongWarning
+        repeatStreak >= 1 && lastActionSig.isNotBlank() ->
+            "تحذير مراقبة: تكررت نفس الحركة ($lastActionSig) بدون تغيّر في الصفحة. غيّر الأسلوب (مرّر، بدّل التبويب، أو اختر عنصراً آخر)."
+        else -> null
+    }
 
     @Synchronized
     fun clearAll(context: Context) {
         lastActionSig = ""
         lastDomHash = ""
         repeatStreak = 0
+        recentTabSwitches.clear()
+        tabPingPongWarning = null
         prefs(context).edit().remove(KEY_RUNS).apply()
     }
 

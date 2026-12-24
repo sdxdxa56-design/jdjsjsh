@@ -33,6 +33,11 @@ class NasaqFirebaseMessagingService : FirebaseMessagingService() {
 
         if (message.data["force_update"] == "true") {
             ForceUpdateManager.markRemoteRefreshNeeded(applicationContext)
+            sendBroadcast(
+                Intent(ForceUpdateManager.ACTION_FORCE_UPDATE_REFRESH)
+                    .setPackage(packageName)
+            )
+            TempDiagnosticsInspector.log("FCM", "force_update=true received — broadcast sent")
         }
 
         if (body.isNotBlank() || message.notification != null) {

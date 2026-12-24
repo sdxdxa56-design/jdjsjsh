@@ -1,8 +1,8 @@
 {
   "forceUpdate": false,
-  "minRequiredVersionCode": 10013,
-  "latestVersionName": "1.9.0",
+  "minRequiredVersionCode": 10014,
+  "latestVersionName": "1.9.1",
   "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.0-release.apk",
   "apkpureStoreUrl": "https://apkpure.com/ar/p/app.nasaqdeck.android",
-  "releaseNotes": "إصدار v1.9.0 Pro: إضافة فاحص الإنساني (مقارنة تحركات الوكيل بالأداء البشري مع تقرير قابل للنسخ)، وتجهيز الموقع الرسمي GitHub Pages للتوثيق والتحميل."
+  "releaseNotes": "إصدار v1.9.1 Pro: ترجمة فورية داخل الصفحة بدون إعادة تحميل، إصلاح التحديث الإجباري الفوري عبر FCM، منع حلقات تبديل التبويبات وتسريع الوكيل، ترقية مشغل الفيديو (السرعة/الترجمة/المجلد الخاص/الإيماءات)، وتخطي الصامت وعدم الإزعاج للمنبه."
 }
