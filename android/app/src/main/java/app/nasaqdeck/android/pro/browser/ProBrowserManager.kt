@@ -819,72 +819,81 @@ object ProBrowserManager {
         result to changedCount
     }
 
-    private fun requestGoogleArrayTranslatePost(batch: List<String>): List<String>? = runCatching {
-        val formBody = batch.joinToString("&") {
-            "q=" + java.net.URLEncoder.encode(it, "UTF-8")
-        }
-        val url = java.net.URL("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=ar")
-        val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 5_000
-            readTimeout = 7_000
-            doOutput = true
-            useCaches = false
-            setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
-        }
-        conn.outputStream.use { it.write(formBody.toByteArray(Charsets.UTF_8)) }
-        val code = conn.responseCode
-        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-        conn.disconnect()
-        if (code !in 200..299 || body.isBlank()) return@runCatching null
+    private fun requestGoogleArrayTranslatePost(batch: List<String>): List<String>? {
+        return try {
+            val formBody = batch.joinToString("&") {
+                "q=" + java.net.URLEncoder.encode(it, "UTF-8")
+            }
+            val url = java.net.URL("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=ar")
+            val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 5_000
+                readTimeout = 7_000
+                doOutput = true
+                useCaches = false
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+            }
+            conn.outputStream.use { it.write(formBody.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            conn.disconnect()
+            if (code !in 200..299 || body.isBlank()) return null
 
-        val root = JSONArray(body)
-        if (root.length() != batch.size) return@runCatching null
-        buildList {
+            val root = JSONArray(body)
+            if (root.length() != batch.size) return null
+            val out = ArrayList<String>(batch.size)
             for (i in 0 until root.length()) {
                 val item = root.opt(i)
-                when (item) {
-                    is JSONArray -> add(item.optString(0, batch[i]))
-                    is String -> add(item)
-                    else -> add(batch[i])
+                val value: String = when (item) {
+                    is JSONArray -> item.optString(0, batch[i])
+                    is String -> item
+                    else -> batch[i]
+                }
+                out.add(value)
+            }
+            out
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun requestGoogleSingleFallbackPost(batch: List<String>): List<String>? {
+        return try {
+            val delim = "\n[[9091]]\n"
+            val joined = batch.joinToString(delim)
+            val formBody = "q=" + java.net.URLEncoder.encode(joined, "UTF-8")
+            val url = java.net.URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ar&dt=t")
+            val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 5_000
+                readTimeout = 7_000
+                doOutput = true
+                useCaches = false
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+            }
+            conn.outputStream.use { it.write(formBody.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            conn.disconnect()
+            if (code !in 200..299 || body.isBlank()) return null
+
+            val root = JSONArray(body)
+            val segs = root.optJSONArray(0) ?: return null
+            val translatedJoined = buildString {
+                for (s in 0 until segs.length()) {
+                    append(segs.optJSONArray(s)?.optString(0).orEmpty())
                 }
             }
+            val parts = translatedJoined.split(Regex("\\s*\\[\\[\\s*9091\\s*\\]\\]\\s*"))
+            if (parts.size == batch.size) parts else null
+        } catch (_: Throwable) {
+            null
         }
-    }.getOrNull()
-
-    private fun requestGoogleSingleFallbackPost(batch: List<String>): List<String>? = runCatching {
-        val delim = "\n[[9091]]\n"
-        val joined = batch.joinToString(delim)
-        val formBody = "q=" + java.net.URLEncoder.encode(joined, "UTF-8")
-        val url = java.net.URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ar&dt=t")
-        val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 5_000
-            readTimeout = 7_000
-            doOutput = true
-            useCaches = false
-            setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-            setRequestProperty("User-Agent", "Mozilla/5.0")
-        }
-        conn.outputStream.use { it.write(formBody.toByteArray(Charsets.UTF_8)) }
-        val code = conn.responseCode
-        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-        conn.disconnect()
-        if (code !in 200..299 || body.isBlank()) return@runCatching null
-
-        val root = JSONArray(body)
-        val segs = root.optJSONArray(0) ?: return@runCatching null
-        val translatedJoined = buildString {
-            for (s in 0 until segs.length()) {
-                append(segs.optJSONArray(s)?.optString(0).orEmpty())
-            }
-        }
-        val parts = translatedJoined.split(Regex("\\s*\\[\\[\\s*9091\\s*\\]\\]\\s*"))
-        if (parts.size == batch.size) parts else null
-    }.getOrNull()
+    }
 
     fun isTranslatedUrl(url: String): Boolean {
         val l = url.lowercase()
