@@ -118,23 +118,43 @@ private fun queryDisplayName(context: Context, uri: Uri): String {
     }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment.orEmpty().substringAfterLast('/')
 }
 
+private data class ImportAuditEntry(
+    val path: String,
+    val status: String, // ACCEPTED, REJECTED_BINARY, SKIPPED_SIZE, SKIPPED_NON_TEXT, SKIPPED_BINARY_BYTES, BLOCKED_PATH, ERROR
+    val reason: String,
+    val sizeBytes: Long = 0L
+)
+
 private data class ImportResult(
     val files: List<StudySourceFile>,
     val rejectedCount: Int,
     val skippedCount: Int,
     val rejectedBinaryWarning: Boolean,
-    val statusMessage: String
+    val statusMessage: String,
+    val auditEntries: List<ImportAuditEntry> = emptyList(),
+    val sourceLabel: String = ""
 )
 
 private suspend fun importSourceZip(context: Context, uri: Uri): ImportResult = withContext(Dispatchers.IO) {
     val fileName = queryDisplayName(context, uri)
+    val audit = mutableListOf<ImportAuditEntry>()
     if (SourceStudyGuard.isBinaryRejected(fileName)) {
+        val ext = SourceStudyGuard.extensionOf(fileName).uppercase().ifBlank { "BIN" }
+        audit.add(
+            ImportAuditEntry(
+                path = fileName,
+                status = "REJECTED_BINARY",
+                reason = "امتداد ثنائي/مجمّع غير مدعوم ($ext). هذه الشاشة مخصصة للأكواد المصدرية النصية فقط."
+            )
+        )
         return@withContext ImportResult(
             files = emptyList(),
             rejectedCount = 1,
             skippedCount = 0,
             rejectedBinaryWarning = true,
-            statusMessage = "تم رفض الملف ($fileName). هذا المستكشف مخصص لأرشيفات الأكواد المصدرية النصية (.zip) فقط وليس ملفات التطبيقات المجمّعة (APK/DEX/JAR)."
+            statusMessage = "تم رفض الملف ($fileName). هذا المستكشف مخصص لأرشيفات الأكواد المصدرية النصية (.zip) فقط وليس ملفات التطبيقات المجمّعة (APK/DEX/JAR).",
+            auditEntries = audit,
+            sourceLabel = fileName
         )
     }
 
@@ -155,13 +175,18 @@ private suspend fun importSourceZip(context: Context, uri: Uri): ImportResult = 
                         when {
                             !SourceStudyGuard.isSafeArchiveEntryPath(entryPath) -> {
                                 skipped++
+                                if (audit.size < 200) audit.add(ImportAuditEntry(entryPath, "BLOCKED_PATH", "مسار غير آمن أو مجلد بناء مستبعد"))
                             }
                             SourceStudyGuard.isBinaryRejected(entryPath) -> {
                                 rejected++
                                 rejectedBinary = true
+                                val ext = SourceStudyGuard.extensionOf(entryPath).uppercase()
+                                if (audit.size < 200) audit.add(ImportAuditEntry(entryPath, "REJECTED_BINARY", "ملف ثنائي/مجمّع مرفوض ($ext)"))
                             }
                             !SourceStudyGuard.isAllowedTextFile(entryPath) -> {
                                 skipped++
+                                val ext = SourceStudyGuard.extensionOf(entryPath).ifBlank { "no-ext" }
+                                if (audit.size < 200) audit.add(ImportAuditEntry(entryPath, "SKIPPED_NON_TEXT", "امتداد غير نصي مستبعد (.$ext)"))
                             }
                             else -> {
                                 val out = ByteArrayOutputStream()
@@ -176,10 +201,12 @@ private suspend fun importSourceZip(context: Context, uri: Uri): ImportResult = 
                                 }
                                 if (exceeded) {
                                     skipped++
+                                    if (audit.size < 200) audit.add(ImportAuditEntry(entryPath, "SKIPPED_SIZE", "تجاوز الحد الأقصى للملف (120KB)", out.size().toLong()))
                                 } else {
                                     val bytes = out.toByteArray()
                                     if (bytes.any { it.toInt() == 0 }) {
                                         skipped++
+                                        if (audit.size < 200) audit.add(ImportAuditEntry(entryPath, "SKIPPED_BINARY_BYTES", "يحتوي بايتات صفرية (محتوى ثنائي)", bytes.size.toLong()))
                                     } else {
                                         val text = bytes.toString(Charsets.UTF_8)
                                         totalBytes += bytes.size
@@ -191,6 +218,7 @@ private suspend fun importSourceZip(context: Context, uri: Uri): ImportResult = 
                                                 sizeBytes = bytes.size
                                             )
                                         )
+                                        if (audit.size < 200) audit.add(ImportAuditEntry(entryPath, "ACCEPTED", "ملف نصي UTF-8 مقبول", bytes.size.toLong()))
                                     }
                                 }
                             }
@@ -202,12 +230,15 @@ private suspend fun importSourceZip(context: Context, uri: Uri): ImportResult = 
             }
         }
     }.onFailure { err ->
+        audit.add(ImportAuditEntry(fileName, "ERROR", "خطأ فك ZIP: ${err.localizedMessage ?: "صيغة غير صالحة"}"))
         return@withContext ImportResult(
             files = emptyList(),
             rejectedCount = rejected,
             skippedCount = skipped,
             rejectedBinaryWarning = rejectedBinary,
-            statusMessage = "تعذر قراءة ملف ZIP: ${err.localizedMessage ?: "صيغة غير صالحة"}"
+            statusMessage = "تعذر قراءة ملف ZIP: ${err.localizedMessage ?: "صيغة غير صالحة"}",
+            auditEntries = audit,
+            sourceLabel = fileName
         )
     }
 
@@ -218,29 +249,35 @@ private suspend fun importSourceZip(context: Context, uri: Uri): ImportResult = 
         if (skipped > 0) append(" • تم تخطي $skipped ملف غير نصي أو ضخم")
         if (sorted.size >= SourceStudyGuard.MAX_FILES) append(" (وصل للحد الآمن ${SourceStudyGuard.MAX_FILES} ملف)")
     }
-    ImportResult(sorted, rejected, skipped, rejectedBinary, msg)
+    ImportResult(sorted, rejected, skipped, rejectedBinary, msg, audit, fileName)
 }
 
 private suspend fun importIndividualSourceFiles(context: Context, uris: List<Uri>): ImportResult = withContext(Dispatchers.IO) {
     val collected = mutableListOf<StudySourceFile>()
+    val audit = mutableListOf<ImportAuditEntry>()
     var rejected = 0
     var skipped = 0
     var rejectedBinary = false
     var totalBytes = 0
 
     for (uri in uris) {
+        val name = queryDisplayName(context, uri).ifBlank { "file_${collected.size + 1}.txt" }
         if (collected.size >= SourceStudyGuard.MAX_FILES || totalBytes >= SourceStudyGuard.MAX_TOTAL_BYTES) {
             skipped++
+            audit.add(ImportAuditEntry(name, "SKIPPED_SIZE", "تم تجاوز الحد الإجمالي للاستيراد الآمن"))
             continue
         }
-        val name = queryDisplayName(context, uri).ifBlank { "file_${collected.size + 1}.txt" }
         when {
             SourceStudyGuard.isBinaryRejected(name) -> {
                 rejected++
                 rejectedBinary = true
+                val ext = SourceStudyGuard.extensionOf(name).uppercase()
+                audit.add(ImportAuditEntry(name, "REJECTED_BINARY", "امتداد ثنائي/مجمّع غير مدعوم ($ext) — مسموح بالكود النصي فقط"))
             }
             !SourceStudyGuard.isAllowedTextFile(name) -> {
                 skipped++
+                val ext = SourceStudyGuard.extensionOf(name).ifBlank { "no-ext" }
+                audit.add(ImportAuditEntry(name, "SKIPPED_NON_TEXT", "امتداد غير نصي مستبعد (.$ext)"))
             }
             else -> {
                 runCatching {
@@ -258,10 +295,12 @@ private suspend fun importIndividualSourceFiles(context: Context, uris: List<Uri
                         }
                         if (tooLarge) {
                             skipped++
+                            audit.add(ImportAuditEntry(name, "SKIPPED_SIZE", "أكبر من الحد المسموح (120KB)", out.size().toLong()))
                         } else {
                             val bytes = out.toByteArray()
                             if (bytes.any { it.toInt() == 0 }) {
                                 skipped++
+                                audit.add(ImportAuditEntry(name, "SKIPPED_BINARY_BYTES", "يحتوي بايتات ثنائية صفرية", bytes.size.toLong()))
                             } else {
                                 val text = bytes.toString(Charsets.UTF_8)
                                 totalBytes += bytes.size
@@ -273,10 +312,14 @@ private suspend fun importIndividualSourceFiles(context: Context, uris: List<Uri
                                         sizeBytes = bytes.size
                                     )
                                 )
+                                audit.add(ImportAuditEntry(name, "ACCEPTED", "ملف نصي UTF-8 مقبول", bytes.size.toLong()))
                             }
                         }
                     }
-                }.onFailure { skipped++ }
+                }.onFailure { err ->
+                    skipped++
+                    audit.add(ImportAuditEntry(name, "ERROR", "خطأ قراءة: ${err.localizedMessage ?: "غير معروف"}"))
+                }
             }
         }
     }
@@ -286,7 +329,7 @@ private suspend fun importIndividualSourceFiles(context: Context, uris: List<Uri
         if (rejected > 0) append(" • تم رفض $rejected ملف مجمّع/ثنائي (APK/DEX/JAR/SO)")
         if (skipped > 0) append(" • تم تخطي $skipped ملف غير نصي أو أكبر من 120KB")
     }
-    ImportResult(collected, rejected, skipped, rejectedBinary, msg)
+    ImportResult(collected, rejected, skipped, rejectedBinary, msg, audit, "${uris.size} ملف")
 }
 
 private fun analyzeImportedProject(files: List<StudySourceFile>): StudyProjectSummary {
@@ -407,9 +450,11 @@ fun SourceStudyScreen(onBack: () -> Unit) {
     var isBinaryWarning by remember { mutableStateOf(false) }
     var isImporting by remember { mutableStateOf(false) }
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0 summary, 1 files/search, 2 AI study
+    var activeTab by remember { mutableIntStateOf(0) } // 0 summary, 1 files/search, 2 AI study, 3 inspector
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilePath by remember { mutableStateOf<String?>(null) }
+    var auditEntries by remember { mutableStateOf<List<ImportAuditEntry>>(emptyList()) }
+    var lastImportLabel by remember { mutableStateOf("") }
 
     var questionText by remember { mutableStateOf("") }
     var isAskingAi by remember { mutableStateOf(false) }
@@ -440,8 +485,11 @@ fun SourceStudyScreen(onBack: () -> Unit) {
                 selectedFilePath = res.files.firstOrNull()?.path
                 statusMessage = res.statusMessage
                 isBinaryWarning = res.rejectedBinaryWarning
+                auditEntries = res.auditEntries
+                lastImportLabel = res.sourceLabel
                 isImporting = false
-                if (res.files.isNotEmpty()) activeTab = 0
+                if (res.rejectedBinaryWarning && res.files.isEmpty()) activeTab = 3
+                else if (res.files.isNotEmpty()) activeTab = 0
             }
         }
     }
@@ -460,7 +508,10 @@ fun SourceStudyScreen(onBack: () -> Unit) {
                 if (selectedFilePath == null) selectedFilePath = merged.firstOrNull()?.path
                 statusMessage = res.statusMessage
                 isBinaryWarning = res.rejectedBinaryWarning
+                auditEntries = (res.auditEntries + auditEntries).take(200)
+                lastImportLabel = res.sourceLabel
                 isImporting = false
+                if (res.rejectedBinaryWarning && res.files.isEmpty()) activeTab = 3
             }
         }
     }
@@ -633,7 +684,7 @@ fun SourceStudyScreen(onBack: () -> Unit) {
                 }
             }
 
-            // Inner 3 Tabs
+            // Inner 4 Tabs
             TabRow(
                 selectedTabIndex = activeTab,
                 containerColor = NasaqSurface,
@@ -642,17 +693,29 @@ fun SourceStudyScreen(onBack: () -> Unit) {
                 Tab(
                     selected = activeTab == 0,
                     onClick = { activeTab = 0 },
-                    text = { Text("الملخص", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    text = { Text("الملخص", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                 )
                 Tab(
                     selected = activeTab == 1,
                     onClick = { activeTab = 1 },
-                    text = { Text("الملفات والبحث", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    text = { Text("الملفات", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                 )
                 Tab(
                     selected = activeTab == 2,
                     onClick = { activeTab = 2 },
-                    text = { Text("تعلّم بالذكاء", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    text = { Text("الذكي", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                )
+                Tab(
+                    selected = activeTab == 3,
+                    onClick = { activeTab = 3 },
+                    text = {
+                        Text(
+                            if (auditEntries.any { it.status == "REJECTED_BINARY" || it.status == "ERROR" }) "الفاحص !" else "الفاحص",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (auditEntries.any { it.status == "REJECTED_BINARY" || it.status == "ERROR" }) Color(0xFFFCA5A5) else Color.Unspecified
+                        )
+                    }
                 )
             }
 
@@ -969,6 +1032,109 @@ fun SourceStudyScreen(onBack: () -> Unit) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF041311))
                             } else {
                                 Icon(Icons.Default.Send, contentDescription = "إرسال", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+
+                3 -> {
+                    val accepted = auditEntries.count { it.status == "ACCEPTED" }
+                    val rejectedBin = auditEntries.count { it.status == "REJECTED_BINARY" }
+                    val skippedOther = auditEntries.size - accepted - rejectedBin
+                    val reportText = remember(auditEntries, lastImportLabel, statusMessage) {
+                        buildString {
+                            appendLine("=== تقرير فاحص مستكشف الأكواد المفتوحة (NasaqDeck) ===")
+                            appendLine("المصدر: ${lastImportLabel.ifBlank { "غير محدد" }}")
+                            appendLine("مقبول (نصي): $accepted | مرفوض (ثنائي APK/DEX/JAR/SO): $rejectedBin | متخطى/أخطاء: $skippedOther")
+                            appendLine("الحدود الآمنة: maxFiles=${SourceStudyGuard.MAX_FILES}, maxFileBytes=${SourceStudyGuard.MAX_FILE_BYTES}, maxTotalBytes=${SourceStudyGuard.MAX_TOTAL_BYTES}")
+                            appendLine("الحالة الأخيرة: ${statusMessage.orEmpty()}")
+                            appendLine("--- تفاصيل كل ملف ---")
+                            auditEntries.take(80).forEach { e ->
+                                appendLine("[${e.status}] ${e.path} (${e.sizeBytes}B) — ${e.reason}")
+                            }
+                        }
+                    }
+
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = NasaqSurface),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("فاحص أسباب القبول والرفض", fontWeight = FontWeight.Bold, color = NasaqGold, fontSize = 13.sp)
+                                OutlinedButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("SourceStudy Report", reportText))
+                                        statusMessage = "تم نسخ تقرير الفاحص للحافظة ✓"
+                                        isBinaryWarning = false
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(14.dp), tint = NasaqTeal)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("نسخ التقرير", fontSize = 11.sp, color = NasaqTeal)
+                                }
+                            }
+                            Text(
+                                "مقبول: $accepted • مرفوض (ثنائي/مجمّع): $rejectedBin • متخطى/أخطاء: $skippedOther",
+                                fontSize = 11.sp,
+                                color = Color(0xFFCBD5E1)
+                            )
+                            Text(
+                                "تنبيه واضح: هذه الشاشة تفحص الملفات المصدرية النصية فقط (.kt, .java, .xml, .gradle, .ts, .json) أو أرشيف ZIP مصدري (مثل تنزيل GitHub Source ZIP). يتم رفض ملفات APK / DEX / SO / JAR / AAB المجمّعة عمداً.",
+                                fontSize = 10.sp,
+                                color = NasaqMuted,
+                                lineHeight = 15.sp
+                            )
+                        }
+                    }
+
+                    if (auditEntries.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            Text("استورد ملف ZIP أو ملفات نصية ليظهر تقرير الفحص التفصيلي هنا.", color = NasaqMuted, fontSize = 12.sp)
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(auditEntries) { entry ->
+                                val tint = when (entry.status) {
+                                    "ACCEPTED" -> Color(0xFF34D399)
+                                    "REJECTED_BINARY", "ERROR" -> Color(0xFFF87171)
+                                    else -> Color(0xFFFBBF24)
+                                }
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                entry.status,
+                                                color = tint,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                            if (entry.sizeBytes > 0L) {
+                                                Text("${entry.sizeBytes} B", color = NasaqMuted, fontSize = 10.sp)
+                                            }
+                                        }
+                                        Text(entry.path, color = Color(0xFFE2E8F0), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                        Text(entry.reason, color = NasaqMuted, fontSize = 10.sp)
+                                    }
+                                }
                             }
                         }
                     }

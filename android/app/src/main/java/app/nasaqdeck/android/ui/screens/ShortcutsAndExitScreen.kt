@@ -43,7 +43,8 @@ fun ShortcutsAndExitScreen(
     onOpenProAi: () -> Unit = {},
     onOpenNetworkMode: () -> Unit = {},
     onOpenAccountSync: () -> Unit = {},
-    onOpenSourceStudy: () -> Unit = {}
+    onOpenSourceStudy: () -> Unit = {},
+    onOpenVoiceMemo: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val checkpoint = remember { NasaqStorage.loadCheckpoint(context) }
@@ -194,6 +195,31 @@ fun ShortcutsAndExitScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("فتح مستكشف الأكواد المفتوحة", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // Local-Only Voice Memo -> Text Card (Employees & Journalists, Zero Cloud)
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF0A241E)), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Mic, null, tint = Color(0xFF34D399))
+                        Spacer(Modifier.width(8.dp))
+                        Text("المفكرة الصوتية ← نص (محلي بدون سحابة)", fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        "اضغط زر الميكروفون لتحويل كلامك أو مقابلاتك إلى نص عربي/إنجليزي فوراً. يُحفظ داخل هاتفك فقط مع بحث وتعديل ونسخ ومشاركة (مناسب للصحفيين والموظفين).",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 12.sp
+                    )
+                    Button(
+                        onClick = onOpenVoiceMemo,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981), contentColor = Color(0xFF041311)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("فتح المفكرة الصوتية المحلية", fontWeight = FontWeight.Bold)
                     }
                 }
             }

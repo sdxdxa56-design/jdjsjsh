@@ -27,8 +27,8 @@ data class ServiceAccountCredentials(
 
 data class RemoteForceUpdateState(
     val forceUpdateEnabled: Boolean = false,
-    val minRequiredVersionCode: Long = 10017L,
-    val latestVersionName: String = "1.9.4",
+    val minRequiredVersionCode: Long = 10018L,
+    val latestVersionName: String = "1.9.5",
     val updateApkUrl: String = "",
     val apkpureStoreUrl: String = "https://apkpure.com/ar/p/app.nasaqdeck.android",
     val releaseNotes: String = ""
@@ -126,7 +126,8 @@ object FirebaseAdminRestClient {
         creds: ServiceAccountCredentials,
         title: String,
         body: String,
-        triggerForceUpdateRefresh: Boolean
+        triggerForceUpdateRefresh: Boolean,
+        forceUpdateMinCode: Long? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val token = fetchAccessToken(creds).getOrThrow()
@@ -141,6 +142,9 @@ object FirebaseAdminRestClient {
                         put("title", title)
                         put("body", body)
                         put("force_update", if (triggerForceUpdateRefresh) "true" else "false")
+                        if (forceUpdateMinCode != null && forceUpdateMinCode > 0L) {
+                            put("force_update_min_code", forceUpdateMinCode.toString())
+                        }
                     })
                     put("android", JSONObject().apply {
                         put("priority", "HIGH")
@@ -181,6 +185,9 @@ object FirebaseAdminRestClient {
                                 put("title", title)
                                 put("body", body)
                                 put("force_update", "true")
+                                if (forceUpdateMinCode != null && forceUpdateMinCode > 0L) {
+                                    put("force_update_min_code", forceUpdateMinCode.toString())
+                                }
                                 put("ts", System.currentTimeMillis().toString())
                             })
                             put("android", JSONObject().apply {
@@ -329,8 +336,8 @@ object FirebaseAdminRestClient {
 
             RemoteForceUpdateState(
                 forceUpdateEnabled = strParam("force_update_enabled", "false").equals("true", ignoreCase = true),
-                minRequiredVersionCode = strParam("min_required_version_code", "10017").toLongOrNull() ?: 10017L,
-                latestVersionName = strParam("latest_version_name", "1.9.4"),
+                minRequiredVersionCode = strParam("min_required_version_code", "10018").toLongOrNull() ?: 10018L,
+                latestVersionName = strParam("latest_version_name", "1.9.5"),
                 updateApkUrl = strParam("update_apk_url", ""),
                 apkpureStoreUrl = strParam("apkpure_store_url", "https://apkpure.com/ar/p/app.nasaqdeck.android"),
                 releaseNotes = strParam("update_release_notes", "")

@@ -11,6 +11,9 @@
         android:required="false" />
     <uses-permission android:name="android.permission.CAMERA" />
 
+    <!-- Microphone (Local-only offline Voice Memo -> Text for journalists & employees) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <!-- Media access across all Android versions (API 21 to API 35) -->
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />

@@ -17,6 +17,8 @@ import com.google.android.gms.common.api.Scope
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.GoogleAuthProvider
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -64,13 +66,84 @@ object CloudSyncManager {
 
     fun getLastSyncTimestamp(context: Context): Long = prefs(context).getLong(KEY_LAST_SYNC, 0L)
 
-    fun getGoogleSignInIntent(context: Context): Intent {
-        val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+    @Suppress("DEPRECATION")
+    fun getAppSha1Fingerprint(context: Context): String = runCatching {
+        val pm = context.packageManager
+        val pkg = context.packageName
+        val certBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(pkg, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo
+            if (signingInfo != null) {
+                val sigs = if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners else signingInfo.signingCertificateHistory
+                sigs.firstOrNull()?.toByteArray()
+            } else null
+        } else {
+            val info = pm.getPackageInfo(pkg, android.content.pm.PackageManager.GET_SIGNATURES)
+            info.signatures?.firstOrNull()?.toByteArray()
+        }
+        if (certBytes == null) return@runCatching "غير متاح"
+        val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+        digest.joinToString(":") { b -> "%02X".format(b) }
+    }.getOrElse { "تعذر القراءة" }
+
+    fun getConfiguredWebClientId(context: Context): String? = runCatching {
+        val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        if (resId == 0) null else context.getString(resId).trim().takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    private fun buildGoogleSignInOptions(context: Context, requestDriveScope: Boolean = true): GoogleSignInOptions {
+        val builder = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
             .requestEmail()
-            .requestScopes(Scope(DRIVE_APPDATA_SCOPE))
-            .build()
-        return GoogleSignIn.getClient(context, gso).signInIntent
+            .requestProfile()
+        if (requestDriveScope) {
+            builder.requestScopes(Scope(DRIVE_APPDATA_SCOPE))
+        }
+        val webClientId = getConfiguredWebClientId(context)
+        if (!webClientId.isNullOrBlank()) {
+            builder.requestIdToken(webClientId)
+        }
+        return builder.build()
     }
+
+    fun getGoogleSignInIntent(context: Context, requestDriveScope: Boolean = true): Intent {
+        return GoogleSignIn.getClient(context, buildGoogleSignInOptions(context, requestDriveScope)).signInIntent
+    }
+
+    suspend fun trySilentGoogleSignIn(context: Context): GoogleSignInAccount? =
+        suspendCancellableCoroutine { cont ->
+            runCatching {
+                val client = GoogleSignIn.getClient(context, buildGoogleSignInOptions(context, requestDriveScope = true))
+                client.silentSignIn()
+                    .addOnSuccessListener { acc -> cont.resume(acc) }
+                    .addOnFailureListener { cont.resume(GoogleSignIn.getLastSignedInAccount(context)) }
+            }.onFailure {
+                cont.resume(null)
+            }
+        }
+
+    suspend fun linkGoogleAccountToFirebase(context: Context, account: GoogleSignInAccount): CloudSyncStatus =
+        suspendCancellableCoroutine { cont ->
+            if (!isFirebaseAuthSupported()) {
+                cont.resume(CloudSyncStatus(true, "تم ربط حساب Google محلياً: ${account.email} ✓ (ربط Firebase Auth يتطلب Android 6.0+)"))
+                return@suspendCancellableCoroutine
+            }
+            val idToken = account.idToken
+            if (!isFirebaseReady(context) || idToken.isNullOrBlank()) {
+                val shaHint = if (getConfiguredWebClientId(context).isNullOrBlank()) {
+                    " (لتفعيل دخول Firebase التلقائي، أضف بصمة SHA-1 في Firebase Console وأعد تنزيل google-services.json)"
+                } else ""
+                cont.resume(CloudSyncStatus(true, "تم تسجيل الدخول بحساب Google: ${account.email} ✓$shaHint"))
+                return@suspendCancellableCoroutine
+            }
+            val cred = GoogleAuthProvider.getCredential(idToken, null)
+            FirebaseAuth.getInstance().signInWithCredential(cred)
+                .addOnSuccessListener { res ->
+                    cont.resume(CloudSyncStatus(true, "تم تسجيل الدخول التلقائي بحساب Google: ${res.user?.email ?: account.email} ✓"))
+                }
+                .addOnFailureListener { err ->
+                    cont.resume(CloudSyncStatus(true, "تم ربط Google (${account.email}) لكن تعذر مزامنة Firebase Auth: ${err.localizedMessage}"))
+                }
+        }
 
     suspend fun signInWithEmail(context: Context, email: String, password: String): CloudSyncStatus =
         suspendCancellableCoroutine { cont ->

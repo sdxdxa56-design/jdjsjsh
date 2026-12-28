@@ -41,8 +41,8 @@ data class MultiProviderCallResult(
  */
 object ProAiProviderRouter {
     private const val GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-    private const val FAST_CONNECT_TIMEOUT_MS = 5_000
-    private const val FAST_READ_TIMEOUT_MS = 8_000
+    private const val FAST_CONNECT_TIMEOUT_MS = 7_000
+    private const val FAST_READ_TIMEOUT_MS = 14_000
     // Track recent latency per model so the fastest healthy model always leads
     private val modelAvgLatencyMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
@@ -162,20 +162,20 @@ object ProAiProviderRouter {
                         quotaNotices.add("🟠 انتهت حصة نموذج ($model) على مفتاح «${slot.label}»" + if (rem.isNotBlank()) " (يعود بعد $rem)" else "")
                     }
                     rawRes.code == 503 || lower.contains("high demand") || lower.contains("overloaded") -> {
-                        val pen = elapsed.coerceAtLeast(12_000L)
+                        val pen = elapsed.coerceAtLeast(9_000L)
                         modelAvgLatencyMs[model] = maxOf(modelAvgLatencyMs[model] ?: 0L, pen)
-                        val coolMs = System.currentTimeMillis() + 600_000L // 10 min cooldown so overloaded models stay skipped all session
+                        val coolMs = System.currentTimeMillis() + 90_000L // 90s cooldown instead of locking out session
                         ProSecretsVault.markModelQuota(context, slot.id, model, "OVERLOADED", "503 High Demand", coolMs)
-                        attempts.add(AiAttemptTrace(slot.provider, slot.label, model, "OVERLOADED_503", 503, elapsed, "Cooldown 10m"))
-                        quotaNotices.add("⏳ نموذج $model مزدحم مؤقتاً (503) — تم تخطيه 10 دقائق والانتقال لنموذج أسرع")
+                        attempts.add(AiAttemptTrace(slot.provider, slot.label, model, "OVERLOADED_503", 503, elapsed, "Cooldown 90s"))
+                        quotaNotices.add("⏳ نموذج $model مزدحم مؤقتاً (503) — تم تخطيه 90 ثانية والتبديل لنموذج أسرع")
                     }
                     lower.contains("timeout") || lower.contains("sockettimeout") -> {
-                        val pen = elapsed.coerceAtLeast(15_000L)
+                        val pen = elapsed.coerceAtLeast(10_000L)
                         modelAvgLatencyMs[model] = maxOf(modelAvgLatencyMs[model] ?: 0L, pen)
-                        val coolMs = System.currentTimeMillis() + 480_000L // 8 min cooldown so slow models don't waste 11s every step
+                        val coolMs = System.currentTimeMillis() + 45_000L // 45s cooldown so transient Wi-Fi spikes don't kill all keys
                         ProSecretsVault.markModelQuota(context, slot.id, model, "OVERLOADED", "Timeout", coolMs)
                         attempts.add(AiAttemptTrace(slot.provider, slot.label, model, "TIMEOUT", 0, elapsed, err.take(80)))
-                        quotaNotices.add("⏱ انتهت مهلة نموذج $model (${elapsed}ms) — تم تخطيه 8 دقائق والتبديل لنموذج أسرع")
+                        quotaNotices.add("⏱ انتهت مهلة نموذج $model (${elapsed}ms) — تم تخطيه 45 ثانية والتبديل لنموذج أسرع")
                     }
                     lower.contains("unable to resolve host") || lower.contains("unknownhost") || lower.contains("no address associated") || lower.contains("failed to connect") -> {
                         attempts.add(AiAttemptTrace(slot.provider, slot.label, model, "OFFLINE_DNS", 0, elapsed, err.take(80)))
@@ -198,6 +198,45 @@ object ProAiProviderRouter {
                         attempts.add(AiAttemptTrace(slot.provider, slot.label, model, "ERROR", rawRes.code, elapsed, err.take(90)))
                     }
                 }
+            }
+        }
+
+        // Final resilience retry: if every slot/model was only transiently OVERLOADED/TIMEOUT, try active fastest Gemini lite model once fresh
+        val hadOnlyTransient = attempts.isNotEmpty() && attempts.all {
+            it.outcome == "SKIPPED_OVERLOADED" || it.outcome == "OVERLOADED_503" || it.outcome == "TIMEOUT"
+        }
+        if (hadOnlyTransient) {
+            val fallbackSlot = orderedSlots.firstOrNull { it.provider.lowercase() == GeminiApiKeySlot.PROVIDER_GEMINI }
+                ?: orderedSlots.firstOrNull()
+            if (fallbackSlot != null) {
+                val retryModel = if (fallbackSlot.provider.lowercase() == GeminiApiKeySlot.PROVIDER_GEMINI) {
+                    "gemini-2.5-flash-lite"
+                } else {
+                    GeminiApiKeySlot.defaultModelsForProvider(fallbackSlot.provider).firstOrNull().orEmpty().ifBlank { preferredModel }
+                }
+                val tRetry = System.currentTimeMillis()
+                val retryRes = if (fallbackSlot.provider.lowercase() == GeminiApiKeySlot.PROVIDER_GEMINI) {
+                    callGeminiSingle(fallbackSlot.apiKey, retryModel, systemInstruction, userPrompt, screenshotBase64, geminiHistory, temperature, maxOutputTokens)
+                } else {
+                    callOpenAiCompatSingle(fallbackSlot, retryModel, systemInstruction, userPrompt, screenshotBase64, temperature, maxOutputTokens)
+                }
+                val rMs = System.currentTimeMillis() - tRetry
+                if (retryRes.ok) {
+                    ProSecretsVault.markModelQuota(context, fallbackSlot.id, retryModel, "OK", "")
+                    attempts.add(AiAttemptTrace(fallbackSlot.provider, fallbackSlot.label, retryModel, "OK_RETRY", 200, rMs))
+                    return MultiProviderCallResult(
+                        ok = true,
+                        replyText = retryRes.text,
+                        usedProvider = fallbackSlot.provider,
+                        usedKeyLabel = fallbackSlot.label,
+                        usedModel = retryModel,
+                        quotaNotices = quotaNotices,
+                        attempts = attempts,
+                        promptChars = promptChars,
+                        screenshotKb = shotKb
+                    )
+                }
+                attempts.add(AiAttemptTrace(fallbackSlot.provider, fallbackSlot.label, retryModel, "RETRY_FAIL", retryRes.code, rMs, retryRes.error.take(80)))
             }
         }
 

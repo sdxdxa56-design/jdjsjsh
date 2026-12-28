@@ -634,11 +634,11 @@ object ProBrowserDomScript {
                 var texts = [];
                 var cur;
                 var totalChars = 0;
-                while ((cur = walker.nextNode()) && nodes.length < 240 && totalChars < 12000) {
+                while ((cur = walker.nextNode()) && nodes.length < 320 && totalChars < 18000) {
                     var parent = cur.parentElement;
                     if (!parent) continue;
                     if (skipTags[parent.tagName]) continue;
-                    if (parent.closest && parent.closest('[contenteditable="true"],[role="textbox"],pre,code,script,style,.monaco-editor,.cm-editor')) continue;
+                    if (parent.closest && parent.closest('[contenteditable="true"],[role="textbox"],pre,code,script,style,.monaco-editor,.cm-editor,[aria-hidden="true"]')) continue;
                     var raw = cur.nodeValue || '';
                     var trimmed = raw.trim();
                     if (trimmed.length < 2) continue;

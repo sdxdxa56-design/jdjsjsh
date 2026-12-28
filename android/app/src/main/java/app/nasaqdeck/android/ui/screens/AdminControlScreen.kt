@@ -71,10 +71,10 @@ fun AdminControlScreen() {
     var uploadResult by remember { mutableStateOf<String?>(null) }
 
     var forceUpdateEnabled by remember { mutableStateOf(true) }
-    var minVersionCodeText by remember { mutableStateOf("10017") }
-    var latestVersionName by remember { mutableStateOf("1.9.4") }
+    var minVersionCodeText by remember { mutableStateOf("10018") }
+    var latestVersionName by remember { mutableStateOf("1.9.5") }
     var apkDownloadUrl by remember {
-        mutableStateOf("https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.2-release.apk")
+        mutableStateOf("https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.5-release.apk")
     }
     var apkpureStoreUrl by remember { mutableStateOf("https://apkpure.com/ar/p/app.nasaqdeck.android") }
     var releaseNotes by remember {
@@ -478,14 +478,28 @@ fun AdminControlScreen() {
                             modifier = Modifier.weight(1f)
                         )
                     }
+                    val currentLatestKnown = 10017L
                     val parsedMinCode = minVersionCodeText.toLongOrNull() ?: 0L
-                    if (forceUpdateEnabled && parsedMinCode in 1..10014L) {
-                        Text(
-                            "⚠ تنبيه مهم: رقم 10014 هو إصدار v1.9.1 السابق. لإجبار مستخدمي v1.9.1 على التحديث يجب أن يكون أقل versionCode أكبر من 10014 (مثلاً 10015 لإصدار 1.9.2).",
-                            color = Color(0xFFFBBF24),
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp
-                        )
+                    if (forceUpdateEnabled && parsedMinCode <= currentLatestKnown) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "⚠ سبب عدم ظهور شاشة التحديث: الرقم ($parsedMinCode) أقل من أو يساوي إصدار التطبيق المثبت حالياً ($currentLatestKnown — v1.9.4)! لإجبار المستخدمين على التحديث يجب أن يكون أقل versionCode أكبر من $currentLatestKnown (مثلاً 10018).",
+                                color = Color(0xFFFBBF24),
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    minVersionCodeText = (currentLatestKnown + 1L).toString()
+                                    if (latestVersionName == "1.9.4" || latestVersionName == "1.9.2" || latestVersionName.isBlank()) {
+                                        latestVersionName = "1.9.5"
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("ضبط تلقائي لإجبار جميع المستخدمين (10018 / v1.9.5)", color = Color(0xFFFBBF24), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
 
                     OutlinedTextField(
@@ -523,8 +537,8 @@ fun AdminControlScreen() {
                             configResult = null
                             val state = RemoteForceUpdateState(
                                 forceUpdateEnabled = forceUpdateEnabled,
-                                minRequiredVersionCode = minVersionCodeText.toLongOrNull() ?: 10015L,
-                                latestVersionName = latestVersionName.ifBlank { "1.9.2" },
+                                minRequiredVersionCode = minVersionCodeText.toLongOrNull() ?: 10018L,
+                                latestVersionName = latestVersionName.ifBlank { "1.9.5" },
                                 updateApkUrl = apkDownloadUrl,
                                 apkpureStoreUrl = apkpureStoreUrl,
                                 releaseNotes = releaseNotes
@@ -537,7 +551,8 @@ fun AdminControlScreen() {
                                         creds = creds,
                                         title = "تحديث إجباري متاح — نَسَق دِك ${state.latestVersionName}",
                                         body = state.releaseNotes.ifBlank { "يتوفر إصدار جديد من نَسَق دِك. افتح التطبيق للتحديث الآن." },
-                                        triggerForceUpdateRefresh = true
+                                        triggerForceUpdateRefresh = true,
+                                        forceUpdateMinCode = state.minRequiredVersionCode
                                     )
                                     publishingConfig = false
                                     configResult = if (pushRes.isSuccess) {

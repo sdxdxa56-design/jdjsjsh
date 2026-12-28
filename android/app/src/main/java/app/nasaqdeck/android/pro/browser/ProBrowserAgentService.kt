@@ -344,6 +344,8 @@ class ProBrowserAgentService : Service() {
             }
             var lastExecutedStep = startStep - 1
             var blockedSwitchInRow = 0
+            var lastActionSig = ""
+            var repeatedActionStreak = 0
 
             try {
                 for (step in startStep..maxSteps) {
@@ -640,7 +642,49 @@ class ProBrowserAgentService : Service() {
                             blockedSwitchInRow = 0
                         }
 
+                        // Hard anti-repeat-click circuit breaker (stops Run x6 / close x3 loops!)
+                        val currentActionSig = if (aType == "click") {
+                            "click:${effectiveAct.elId ?: -1}:${effectiveAct.label.trim().lowercase().take(28)}"
+                        } else {
+                            ""
+                        }
+                        if (currentActionSig.isNotBlank() && currentActionSig == lastActionSig) {
+                            repeatedActionStreak++
+                            if (repeatedActionStreak >= 3) {
+                                val repMsg = "⛔ تم إيقاف تكرار نفس النقرة (${effectiveAct.label.ifBlank { aType }}) ${repeatedActionStreak} مرات متتالية بدون تقدم! إذا ظهرت نافذة ترقية مدفوعة أو زر معطّل، افتح المتصفح للتدخل يدوياً أو وجّه الوكيل لطريقة بديلة."
+                                logs.add(repMsg)
+                                ProBrowserTraceRecorder.recordAction(
+                                    applicationContext, runId, step, effectiveAct.type, effectiveAct.label.ifBlank { aType },
+                                    false, "REPEAT_CLICK_BLOCKED", "BREAKER", 0L, dom.domHash, dom.domHash,
+                                    details = currentActionSig
+                                )
+                                ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "⏸ $repMsg", stepIndex = step))
+                                ProBrowserManager.updateAgentState {
+                                    it.copy(
+                                        status = BrowserAgentRunStatus.PAUSED_USER_HELP,
+                                        statusMessage = "توقف: تكرار نقرة بدون تقدم",
+                                        pauseReason = repMsg
+                                    )
+                                }
+                                sendCompletionAlert("⏸ متصفح نَسَق دِك أوقف تكرار النقرة", repMsg)
+                                finalStatus = "PAUSED_USER_HELP"
+                                finalSummary = repMsg
+                                pausedForHelp = true
+                                stopNow = true
+                                break
+                            }
+                        } else if (currentActionSig.isNotBlank()) {
+                            lastActionSig = currentActionSig
+                            repeatedActionStreak = 1
+                        } else if (aType !in setOf("wait_ms", "save_memory")) {
+                            lastActionSig = ""
+                            repeatedActionStreak = 0
+                        }
+
                         val res = ProBrowserManager.executeAction(applicationContext, effectiveAct, dom.domHash)
+                        if (repeatedActionStreak == 2) {
+                            loopJumpNote += " [⚠ تحذير: هذه ثاني مرة تضغط فيها «${effectiveAct.label}» متتالية — ممنوع ضغطها مجدداً؛ غيّر الطريقة أو استخدم need_user_help!]"
+                        }
                         if (aType == "scroll" && res.reasonCode == "SCREEN_UNCHANGED") {
                             unchangedScrollStreak++
                         } else if (aType == "scroll") {

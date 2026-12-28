@@ -27,12 +27,16 @@ import app.nasaqdeck.android.pro.ProSecretsVault
 import app.nasaqdeck.android.pro.SecretEntry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -678,7 +682,9 @@ object ProBrowserManager {
         }
     }
 
-    fun translateTabToArabic(tabId: String) {
+    private val translationCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun translateTabToArabic(tabId: String, onStatus: ((String) -> Unit)? = null) {
         val tab = tabsMap[tabId] ?: return
         val cur = tab.info.url.trim()
         if (cur.isBlank() || cur == "about:blank") return
@@ -688,6 +694,7 @@ object ProBrowserManager {
             tab.webView.evaluateJavascript(ProBrowserDomScript.RESTORE_TRANSLATIONS_JS, null)
             tab.info = tab.info.copy(isTranslated = false)
             emitTabs()
+            onStatus?.invoke("تمت استعادة النص الأصلي بدون إعادة تحميل")
             return
         }
 
@@ -702,80 +709,182 @@ object ProBrowserManager {
             }
         }
 
-        // True live in-place DOM translation (ZERO page reload — keeps AI Studio / GitHub / Render session intact!)
+        // True live in-place DOM translation (parallel + cached + exact array mapping, ZERO page reload!)
         tab.webView.evaluateJavascript(ProBrowserDomScript.COLLECT_TRANSLATE_NODES_JS) { raw ->
             val clean = unquoteJsString(raw)
-            val obj = runCatching { JSONObject(clean) }.getOrNull() ?: return@evaluateJavascript
+            val obj = runCatching { JSONObject(clean) }.getOrNull()
+            if (obj == null) {
+                onStatus?.invoke("تعذر قراءة نصوص الصفحة للترجمة")
+                return@evaluateJavascript
+            }
             if (obj.optBoolean("alreadyTranslated", false)) {
                 tab.webView.evaluateJavascript(ProBrowserDomScript.RESTORE_TRANSLATIONS_JS, null)
                 tab.info = tab.info.copy(isTranslated = false)
                 emitTabs()
+                onStatus?.invoke("تمت استعادة النص الأصلي")
                 return@evaluateJavascript
             }
-            val arr = obj.optJSONArray("texts") ?: return@evaluateJavascript
-            if (arr.length() == 0) return@evaluateJavascript
+            val arr = obj.optJSONArray("texts")
+            if (arr == null || arr.length() == 0) {
+                onStatus?.invoke("لا توجد نصوص أجنبية جديدة لترجمتها في هذه الصفحة")
+                return@evaluateJavascript
+            }
             val originals = (0 until arr.length()).map { arr.optString(it, "") }
+            val startMs = System.currentTimeMillis()
+            onStatus?.invoke("جاري ترجمة ${originals.size} نص بالتوازي...")
 
-            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-                val translated = translateBatchInPlace(originals)
-                val outArr = org.json.JSONArray()
+            CoroutineScope(Dispatchers.IO).launch {
+                val (translated, changedCount) = translateBatchInPlace(originals)
+                val outArr = JSONArray()
                 translated.forEach { outArr.put(it) }
+                val elapsedMs = System.currentTimeMillis() - startMs
                 withContext(Dispatchers.Main) {
                     val liveTab = tabsMap[tabId] ?: return@withContext
+                    if (changedCount == 0) {
+                        onStatus?.invoke("تعذر الوصول لخدمة الترجمة الآن — تحقق من الإنترنت وأعد المحاولة")
+                        return@withContext
+                    }
                     liveTab.webView.evaluateJavascript(
                         ProBrowserDomScript.applyTranslationsJs(outArr.toString())
                     ) {
                         liveTab.info = liveTab.info.copy(isTranslated = true)
                         emitTabs()
+                        onStatus?.invoke("تمت ترجمة $changedCount عنصر للعربية (${elapsedMs}ms) ✓")
                     }
                 }
             }
         }
     }
 
-    private fun translateBatchInPlace(texts: List<String>): List<String> {
+    private suspend fun translateBatchInPlace(texts: List<String>): Pair<List<String>, Int> = withContext(Dispatchers.IO) {
         val result = texts.toMutableList()
-        val delim = "\n||NQ||\n"
-        var idx = 0
-        while (idx < texts.size) {
-            val batch = mutableListOf<String>()
-            var chars = 0
-            val start = idx
-            while (idx < texts.size && batch.size < 20 && chars + texts[idx].length < 1800) {
-                batch.add(texts[idx])
-                chars += texts[idx].length + delim.length
-                idx++
+        val missingIndices = mutableListOf<Int>()
+        var changedCount = 0
+
+        for (i in texts.indices) {
+            val key = texts[i].trim()
+            val cached = translationCache[key]
+            if (cached != null) {
+                result[i] = cached
+                if (cached != texts[i]) changedCount++
+            } else if (key.length >= 2) {
+                missingIndices.add(i)
             }
-            if (batch.isEmpty()) break
-            val joined = batch.joinToString(delim)
-            val translatedJoined = runCatching {
-                val q = java.net.URLEncoder.encode(joined, "UTF-8")
-                val url = java.net.URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ar&dt=t&q=$q")
-                val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
-                    connectTimeout = 6_000
-                    readTimeout = 8_000
-                    setRequestProperty("User-Agent", "Mozilla/5.0")
-                }
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
-                val root = org.json.JSONArray(body)
-                val segs = root.optJSONArray(0) ?: return@runCatching joined
-                buildString {
-                    for (s in 0 until segs.length()) {
-                        append(segs.optJSONArray(s)?.optString(0).orEmpty())
+        }
+        if (missingIndices.isEmpty()) return@withContext result to changedCount
+
+        // Deduplicate unique strings to minimize network calls
+        val uniqueStrings = missingIndices.map { texts[it].trim() }.distinct()
+        val chunks = mutableListOf<List<String>>()
+        var cur = mutableListOf<String>()
+        var curChars = 0
+        for (s in uniqueStrings) {
+            if (cur.isNotEmpty() && (cur.size >= 25 || curChars + s.length > 2200)) {
+                chunks.add(cur)
+                cur = mutableListOf()
+                curChars = 0
+            }
+            cur.add(s)
+            curChars += s.length + 12
+        }
+        if (cur.isNotEmpty()) chunks.add(cur)
+
+        val sem = Semaphore(4)
+        val translatedMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+        chunks.map { batch ->
+            async(Dispatchers.IO) {
+                sem.withPermit {
+                    val out = requestGoogleArrayTranslatePost(batch) ?: requestGoogleSingleFallbackPost(batch)
+                    if (out != null && out.size == batch.size) {
+                        for (k in batch.indices) {
+                            val v = out[k].trim()
+                            if (v.isNotBlank()) {
+                                translatedMap[batch[k]] = v
+                                translationCache[batch[k]] = v
+                            }
+                        }
                     }
                 }
-            }.getOrDefault(joined)
-            val parts = translatedJoined.split(Regex("\\s*\\|\\|\\s*NQ\\s*\\|\\|\\s*"))
-            if (parts.size == batch.size) {
-                for (k in batch.indices) {
-                    val v = parts[k].trim()
-                    if (v.isNotBlank()) result[start + k] = v
+            }
+        }.awaitAll()
+
+        for (idx in missingIndices) {
+            val key = texts[idx].trim()
+            val t = translatedMap[key]
+            if (t != null && t.isNotBlank()) {
+                result[idx] = t
+                if (t != texts[idx]) changedCount++
+            }
+        }
+        result to changedCount
+    }
+
+    private fun requestGoogleArrayTranslatePost(batch: List<String>): List<String>? = runCatching {
+        val formBody = batch.joinToString("&") {
+            "q=" + java.net.URLEncoder.encode(it, "UTF-8")
+        }
+        val url = java.net.URL("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=ar")
+        val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 5_000
+            readTimeout = 7_000
+            doOutput = true
+            useCaches = false
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+        }
+        conn.outputStream.use { it.write(formBody.toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+        conn.disconnect()
+        if (code !in 200..299 || body.isBlank()) return@runCatching null
+
+        val root = JSONArray(body)
+        if (root.length() != batch.size) return@runCatching null
+        buildList {
+            for (i in 0 until root.length()) {
+                val item = root.opt(i)
+                when (item) {
+                    is JSONArray -> add(item.optString(0, batch[i]))
+                    is String -> add(item)
+                    else -> add(batch[i])
                 }
             }
         }
-        return result
-    }
+    }.getOrNull()
+
+    private fun requestGoogleSingleFallbackPost(batch: List<String>): List<String>? = runCatching {
+        val delim = "\n[[9091]]\n"
+        val joined = batch.joinToString(delim)
+        val formBody = "q=" + java.net.URLEncoder.encode(joined, "UTF-8")
+        val url = java.net.URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ar&dt=t")
+        val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 5_000
+            readTimeout = 7_000
+            doOutput = true
+            useCaches = false
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+            setRequestProperty("User-Agent", "Mozilla/5.0")
+        }
+        conn.outputStream.use { it.write(formBody.toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+        conn.disconnect()
+        if (code !in 200..299 || body.isBlank()) return@runCatching null
+
+        val root = JSONArray(body)
+        val segs = root.optJSONArray(0) ?: return@runCatching null
+        val translatedJoined = buildString {
+            for (s in 0 until segs.length()) {
+                append(segs.optJSONArray(s)?.optString(0).orEmpty())
+            }
+        }
+        val parts = translatedJoined.split(Regex("\\s*\\[\\[\\s*9091\\s*\\]\\]\\s*"))
+        if (parts.size == batch.size) parts else null
+    }.getOrNull()
 
     fun isTranslatedUrl(url: String): Boolean {
         val l = url.lowercase()

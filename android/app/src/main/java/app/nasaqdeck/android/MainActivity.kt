@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity() {
                         Scaffold(
                             containerColor = NasaqObsidian,
                             topBar = {
-                                if (selectedTab != 10 && selectedTab != 11 && selectedTab != 12 && selectedTab != 13) {
+                                if (selectedTab != 10 && selectedTab != 11 && selectedTab != 12 && selectedTab != 13 && selectedTab != 14) {
                                 TopAppBar(
                                     title = {
                                         Column {
@@ -237,7 +237,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             bottomBar = {
-                                if (!isStandaloneFlavor && selectedTab != 10 && selectedTab != 11 && selectedTab != 12 && selectedTab != 13) {
+                                if (!isStandaloneFlavor && selectedTab != 10 && selectedTab != 11 && selectedTab != 12 && selectedTab != 13 && selectedTab != 14) {
                                     NavigationBar(containerColor = NasaqSurface) {
                                         val items = listOf(
                                             Triple("الوسائط", Icons.Default.VideoLibrary, 0),
@@ -290,7 +290,8 @@ class MainActivity : ComponentActivity() {
                                         onOpenProAi = { selectedTab = 9 },
                                         onOpenNetworkMode = { selectedTab = 11 },
                                         onOpenAccountSync = { selectedTab = 12 },
-                                        onOpenSourceStudy = { selectedTab = 13 }
+                                        onOpenSourceStudy = { selectedTab = 13 },
+                                        onOpenVoiceMemo = { selectedTab = 14 }
                                     )
                                     4 -> PdfVoiceReaderScreen(
                                         initialPdfUri = resumeTarget?.takeIf { it.type == "pdf" }?.uriString,
@@ -314,6 +315,7 @@ class MainActivity : ComponentActivity() {
                                     11 -> NetworkModeScreen(onBack = { selectedTab = 3 })
                                     12 -> AccountSyncScreen(onBack = { selectedTab = 3 })
                                     13 -> SourceStudyScreen(onBack = { selectedTab = 3 })
+                                    14 -> VoiceMemoScreen(onBack = { selectedTab = 3 })
                                 }
                             }
 
@@ -366,6 +368,7 @@ private fun mapModuleKeyToTab(key: String): Int {
         "network_mode" -> 11
         "account_sync" -> 12
         "source_study" -> 13
+        "voice_memo" -> 14
         else -> 0
     }
 }

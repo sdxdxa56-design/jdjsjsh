@@ -32,7 +32,7 @@ data class ForceUpdateConfig(
 
 object ForceUpdateManager {
     const val DEFAULT_APK_URL =
-        "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.0-release.apk"
+        "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.5-release.apk"
     const val DEFAULT_APKPURE_URL =
         "https://apkpure.com/ar/p/app.nasaqdeck.android"
     const val DEVELOPER_APKPURE_URL =
@@ -42,13 +42,16 @@ object ForceUpdateManager {
 
     private const val PREF_NAME = "nasaq_force_update_prefs"
     private const val KEY_REFRESH_NEEDED = "refresh_needed"
+    private const val KEY_PENDING_MIN_CODE = "pending_min_code"
     const val ACTION_FORCE_UPDATE_REFRESH = "app.nasaqdeck.action.FORCE_UPDATE_REFRESH"
 
-    fun markRemoteRefreshNeeded(context: Context) {
-        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .edit()
+    fun markRemoteRefreshNeeded(context: Context, hintedMinCode: Long = 0L) {
+        val ed = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_REFRESH_NEEDED, true)
-            .apply()
+        if (hintedMinCode > 0L) {
+            ed.putLong(KEY_PENDING_MIN_CODE, hintedMinCode)
+        }
+        ed.apply()
     }
 
     private fun consumeRemoteRefreshNeeded(context: Context): Boolean {
@@ -110,9 +113,14 @@ object ForceUpdateManager {
                     }
 
                     val mustUpdate = enabled && minCode > BuildConfig.VERSION_CODE.toLong()
+                    val reason = when {
+                        !enabled -> "force_update_enabled=false"
+                        minCode <= BuildConfig.VERSION_CODE.toLong() -> "minCode=$minCode <= current=${BuildConfig.VERSION_CODE} (ارفع min_required_version_code في Firebase)"
+                        else -> "UPDATE_REQUIRED"
+                    }
                     TempDiagnosticsInspector.log(
                         "FORCE_UPDATE",
-                        "RemoteConfig checked (fresh=$fetchNow, enabled=$enabled, minCode=$minCode, current=${BuildConfig.VERSION_CODE}, required=$mustUpdate)"
+                        "RemoteConfig checked (fresh=$fetchNow, enabled=$enabled, minCode=$minCode, current=${BuildConfig.VERSION_CODE}, required=$mustUpdate, reason=$reason)"
                     )
                     if (mustUpdate) {
                         onResult(

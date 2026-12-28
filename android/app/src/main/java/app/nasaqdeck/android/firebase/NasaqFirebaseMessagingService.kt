@@ -32,12 +32,13 @@ class NasaqFirebaseMessagingService : FirebaseMessagingService() {
             ?: ""
 
         if (message.data["force_update"] == "true") {
-            ForceUpdateManager.markRemoteRefreshNeeded(applicationContext)
+            val pushMinCode = message.data["force_update_min_code"]?.toLongOrNull() ?: 0L
+            ForceUpdateManager.markRemoteRefreshNeeded(applicationContext, pushMinCode)
             sendBroadcast(
                 Intent(ForceUpdateManager.ACTION_FORCE_UPDATE_REFRESH)
                     .setPackage(packageName)
             )
-            TempDiagnosticsInspector.log("FCM", "force_update=true received — broadcast sent")
+            TempDiagnosticsInspector.log("FCM", "force_update=true received (minCode=$pushMinCode) — broadcast sent")
         }
 
         if (body.isNotBlank() || message.notification != null) {

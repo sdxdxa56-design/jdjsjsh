@@ -185,8 +185,9 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
                         IconButton(
                             onClick = {
                                 activeTab?.let {
-                                    ProBrowserManager.translateTabToArabic(it.id)
-                                    toastMsg = if (isTranslated) "تمت استعادة النص الأصلي بدون إعادة تحميل" else "جاري ترجمة الصفحة فوراً بدون إعادة تحميل..."
+                                    ProBrowserManager.translateTabToArabic(it.id) { status ->
+                                        toastMsg = status
+                                    }
                                 }
                             },
                             modifier = Modifier.size(30.dp)
