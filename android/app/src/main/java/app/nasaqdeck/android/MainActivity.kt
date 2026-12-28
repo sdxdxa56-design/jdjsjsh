@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity() {
                         Scaffold(
                             containerColor = NasaqObsidian,
                             topBar = {
-                                if (selectedTab != 10 && selectedTab != 11 && selectedTab != 12) {
+                                if (selectedTab != 10 && selectedTab != 11 && selectedTab != 12 && selectedTab != 13) {
                                 TopAppBar(
                                     title = {
                                         Column {
@@ -237,7 +237,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             bottomBar = {
-                                if (!isStandaloneFlavor && selectedTab != 10 && selectedTab != 11 && selectedTab != 12) {
+                                if (!isStandaloneFlavor && selectedTab != 10 && selectedTab != 11 && selectedTab != 12 && selectedTab != 13) {
                                     NavigationBar(containerColor = NasaqSurface) {
                                         val items = listOf(
                                             Triple("الوسائط", Icons.Default.VideoLibrary, 0),
@@ -289,7 +289,8 @@ class MainActivity : ComponentActivity() {
                                         onOpenStandaloneModules = { selectedTab = 6 },
                                         onOpenProAi = { selectedTab = 9 },
                                         onOpenNetworkMode = { selectedTab = 11 },
-                                        onOpenAccountSync = { selectedTab = 12 }
+                                        onOpenAccountSync = { selectedTab = 12 },
+                                        onOpenSourceStudy = { selectedTab = 13 }
                                     )
                                     4 -> PdfVoiceReaderScreen(
                                         initialPdfUri = resumeTarget?.takeIf { it.type == "pdf" }?.uriString,
@@ -312,6 +313,7 @@ class MainActivity : ComponentActivity() {
                                     10 -> if (BuildConfig.IS_PRO_EDITION) ProAiBrowserScreen(onCloseBrowser = { selectedTab = 9 }) else MediaGalleryScreen()
                                     11 -> NetworkModeScreen(onBack = { selectedTab = 3 })
                                     12 -> AccountSyncScreen(onBack = { selectedTab = 3 })
+                                    13 -> SourceStudyScreen(onBack = { selectedTab = 3 })
                                 }
                             }
 
@@ -363,6 +365,7 @@ private fun mapModuleKeyToTab(key: String): Int {
         "pro_browser" -> 10
         "network_mode" -> 11
         "account_sync" -> 12
+        "source_study" -> 13
         else -> 0
     }
 }

@@ -2,6 +2,7 @@ package app.nasaqdeck.android.cloud
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import app.nasaqdeck.android.data.DailyTaskItem
 import app.nasaqdeck.android.data.NasaqStorage
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
@@ -47,8 +48,10 @@ object CloudSyncManager {
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREF_CLOUD, Context.MODE_PRIVATE)
 
+    fun isFirebaseAuthSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+
     fun isFirebaseReady(context: Context): Boolean = runCatching {
-        FirebaseApp.getApps(context).isNotEmpty()
+        isFirebaseAuthSupported() && FirebaseApp.getApps(context).isNotEmpty()
     }.getOrDefault(false)
 
     fun currentFirebaseUser(context: Context): FirebaseUser? = runCatching {
@@ -71,6 +74,10 @@ object CloudSyncManager {
 
     suspend fun signInWithEmail(context: Context, email: String, password: String): CloudSyncStatus =
         suspendCancellableCoroutine { cont ->
+            if (!isFirebaseAuthSupported()) {
+                cont.resume(CloudSyncStatus(false, "تسجيل الدخول بالبريد الإلكتروني يتطلب نظام Android 6.0 أو أحدث."))
+                return@suspendCancellableCoroutine
+            }
             if (!isFirebaseReady(context)) {
                 cont.resume(CloudSyncStatus(false, "Firebase غير مهيأ بعد (google-services.json غير مضاف في البناء)."))
                 return@suspendCancellableCoroutine
@@ -87,6 +94,10 @@ object CloudSyncManager {
 
     suspend fun registerWithEmail(context: Context, email: String, password: String): CloudSyncStatus =
         suspendCancellableCoroutine { cont ->
+            if (!isFirebaseAuthSupported()) {
+                cont.resume(CloudSyncStatus(false, "إنشاء الحساب بالبريد الإلكتروني يتطلب نظام Android 6.0 أو أحدث."))
+                return@suspendCancellableCoroutine
+            }
             if (!isFirebaseReady(context)) {
                 cont.resume(CloudSyncStatus(false, "Firebase غير مهيأ بعد (google-services.json غير مضاف في البناء)."))
                 return@suspendCancellableCoroutine
@@ -103,6 +114,10 @@ object CloudSyncManager {
 
     suspend fun sendPasswordReset(context: Context, email: String): CloudSyncStatus =
         suspendCancellableCoroutine { cont ->
+            if (!isFirebaseAuthSupported()) {
+                cont.resume(CloudSyncStatus(false, "استعادة كلمة المرور تتطلب نظام Android 6.0 أو أحدث."))
+                return@suspendCancellableCoroutine
+            }
             if (!isFirebaseReady(context)) {
                 cont.resume(CloudSyncStatus(false, "Firebase غير مهيأ بعد."))
                 return@suspendCancellableCoroutine

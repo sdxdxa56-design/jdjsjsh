@@ -42,7 +42,8 @@ fun ShortcutsAndExitScreen(
     onOpenStandaloneModules: () -> Unit = {},
     onOpenProAi: () -> Unit = {},
     onOpenNetworkMode: () -> Unit = {},
-    onOpenAccountSync: () -> Unit = {}
+    onOpenAccountSync: () -> Unit = {},
+    onOpenSourceStudy: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val checkpoint = remember { NasaqStorage.loadCheckpoint(context) }
@@ -168,6 +169,31 @@ fun ShortcutsAndExitScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("فتح الحساب والنسخ الاحتياطي السحابي", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // Open-Source Code Explorer & AI Study Card
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF142838)), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Code, null, tint = Color(0xFF38BDF8))
+                        Spacer(Modifier.width(8.dp))
+                        Text("مستكشف الأكواد المفتوحة للتعلّم بالذكاء", fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        "استورد ملفات أو أرشيف ZIP نصي لمشروع مفتوح المصدر لتصفح الملفات وفحص الصلاحيات والمكتبات وسؤال الذكاء لتعلّم البنية (يرفض APK/DEX المجمّعة).",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 12.sp
+                    )
+                    Button(
+                        onClick = onOpenSourceStudy,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7), contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("فتح مستكشف الأكواد المفتوحة", fontWeight = FontWeight.Bold)
                     }
                 }
             }

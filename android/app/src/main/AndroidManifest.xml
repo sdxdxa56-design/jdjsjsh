@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Keep minSdk 21 for core tools; Firebase Auth is runtime-guarded for Android 6.0+ (API 23+) -->
+    <uses-sdk tools:overrideLibrary="com.google.firebase.auth" />
+
     <!-- Camera (Feature 3: Zero-save live OCR scanner) -->
     <uses-feature
         android:name="android.hardware.camera"
