@@ -232,8 +232,7 @@ object CloudSyncManager {
             ProBrowserManager.ensureInitialized(context)
             val urls = (0 until tabsArr.length()).mapNotNull { i ->
                 val o = tabsArr.optJSONObject(i) ?: return@mapNotNull null
-                val u = o.optString("url").takeIf { it.startsWith("http") } ?: return@mapNotNull null
-                u to o.optBoolean("desktopMode", false)
+                o.optString("url").takeIf { it.startsWith("http") }
             }
             ProBrowserManager.restoreTabsFromBackup(context, urls)
         }
