@@ -41,8 +41,10 @@ import app.nasaqdeck.android.pro.ProAiTraceRecorder
 import app.nasaqdeck.android.pro.ProGeminiClient
 import app.nasaqdeck.android.pro.ProHumanityInspector
 import app.nasaqdeck.android.pro.ProSecretsVault
+import app.nasaqdeck.android.pro.ProUnifiedDiagnostics
 import app.nasaqdeck.android.pro.SecretEntry
 import app.nasaqdeck.android.pro.TraceStats
+import app.nasaqdeck.android.pro.browser.ProBrowserManager
 import app.nasaqdeck.android.pro.browser.ProBrowserTraceRecorder
 import app.nasaqdeck.android.service.LockHelper
 import app.nasaqdeck.android.ui.theme.*
@@ -919,26 +921,15 @@ fun ProAiAssistantScreen(onOpenAiBrowser: () -> Unit = {}) {
                                     onClick = {
                                         traceStats = ProAiTraceRecorder.getStats(context)
                                         humanityMetrics = ProHumanityInspector.analyze(context)
-                                        val unified = buildString {
-                                            appendLine(ProHumanityInspector.formatCopyableReport(context))
-                                            appendLine()
-                                            appendLine(ProSecretsVault.formatQuotaMatrixReport(context))
-                                            appendLine()
-                                            appendLine(ProBrowserTraceRecorder.formatReport(context, maxRuns = 3))
-                                            appendLine()
-                                            appendLine(ProAiTraceRecorder.formatReport(context, maxRuns = 3))
-                                        }
-                                        copyToClipboard(
-                                            "الفحص الشامل (الإنساني + الحصص + المتصفح + المساعد)",
-                                            unified
-                                        )
+                                        val len = ProUnifiedDiagnostics.copyAllReportsToClipboard(context)
+                                        statusNotice = true to "تم نسخ كل التقارير الشاملة (الجهاز + التدقيق + الإنساني + الحصص + المتصفح + المساعد) ($len حرف) ✓"
                                     },
                                     modifier = Modifier.weight(1.5f),
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED))
                                 ) {
                                     Icon(Icons.Default.ContentCopy, null, Modifier.size(15.dp))
                                     Spacer(Modifier.width(5.dp))
-                                    Text("نسخ الفحص الشامل (الكل + الحصص)", fontSize = 10.8.sp, fontWeight = FontWeight.Bold)
+                                    Text("نسخ كل التقارير الشاملة (زر واحد)", fontSize = 10.6.sp, fontWeight = FontWeight.Bold)
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -998,6 +989,7 @@ fun ProAiAssistantScreen(onOpenAiBrowser: () -> Unit = {}) {
                                 val s = ProAiStorage.createNewSession(context)
                                 activeSessionId = s.id
                                 sessions = ProAiStorage.loadSessions(context)
+                                ProBrowserManager.reloadFromSharedSession(context)
                             }
                         ) {
                             Icon(Icons.Default.Add, null, Modifier.size(16.dp))
@@ -1055,12 +1047,14 @@ fun ProAiAssistantScreen(onOpenAiBrowser: () -> Unit = {}) {
                                 onClick = {
                                     ProAiStorage.setActiveSessionId(context, session.id)
                                     activeSessionId = session.id
+                                    ProBrowserManager.reloadFromSharedSession(context)
                                     startFloatingOrb(expandImmediately = true)
                                 }
                             ) { Text("فتح", fontSize = 12.sp) }
                             IconButton(
                                 onClick = {
                                     ProAiStorage.deleteSession(context, session.id)
+                                    ProBrowserManager.reloadFromSharedSession(context)
                                     refreshStates()
                                 }
                             ) {

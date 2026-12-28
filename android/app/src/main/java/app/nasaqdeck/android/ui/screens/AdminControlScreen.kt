@@ -71,10 +71,10 @@ fun AdminControlScreen() {
     var uploadResult by remember { mutableStateOf<String?>(null) }
 
     var forceUpdateEnabled by remember { mutableStateOf(true) }
-    var minVersionCodeText by remember { mutableStateOf("10014") }
-    var latestVersionName by remember { mutableStateOf("1.9.1") }
+    var minVersionCodeText by remember { mutableStateOf("10015") }
+    var latestVersionName by remember { mutableStateOf("1.9.2") }
     var apkDownloadUrl by remember {
-        mutableStateOf("https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.0-release.apk")
+        mutableStateOf("https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.2-release.apk")
     }
     var apkpureStoreUrl by remember { mutableStateOf("https://apkpure.com/ar/p/app.nasaqdeck.android") }
     var releaseNotes by remember {
@@ -479,9 +479,9 @@ fun AdminControlScreen() {
                         )
                     }
                     val parsedMinCode = minVersionCodeText.toLongOrNull() ?: 0L
-                    if (forceUpdateEnabled && parsedMinCode in 1..10013L) {
+                    if (forceUpdateEnabled && parsedMinCode in 1..10014L) {
                         Text(
-                            "⚠ تنبيه مهم: رقم 10013 هو إصدار v1.9.0 الحالي. لإجبار مستخدمي v1.9.0 على التحديث يجب أن يكون أقل versionCode أكبر من 10013 (مثلاً 10014 لإصدار 1.9.1).",
+                            "⚠ تنبيه مهم: رقم 10014 هو إصدار v1.9.1 السابق. لإجبار مستخدمي v1.9.1 على التحديث يجب أن يكون أقل versionCode أكبر من 10014 (مثلاً 10015 لإصدار 1.9.2).",
                             color = Color(0xFFFBBF24),
                             fontSize = 11.sp,
                             lineHeight = 16.sp
@@ -523,8 +523,8 @@ fun AdminControlScreen() {
                             configResult = null
                             val state = RemoteForceUpdateState(
                                 forceUpdateEnabled = forceUpdateEnabled,
-                                minRequiredVersionCode = minVersionCodeText.toLongOrNull() ?: 10014L,
-                                latestVersionName = latestVersionName.ifBlank { "1.9.1" },
+                                minRequiredVersionCode = minVersionCodeText.toLongOrNull() ?: 10015L,
+                                latestVersionName = latestVersionName.ifBlank { "1.9.2" },
                                 updateApkUrl = apkDownloadUrl,
                                 apkpureStoreUrl = apkpureStoreUrl,
                                 releaseNotes = releaseNotes

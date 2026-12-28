@@ -260,6 +260,25 @@ fun TempDiagnosticsSheet(onDismiss: () -> Unit) {
 
             Spacer(Modifier.height(10.dp))
 
+            Button(
+                onClick = {
+                    val count = app.nasaqdeck.android.pro.ProUnifiedDiagnostics.copyAllReportsToClipboard(context)
+                    copiedNotice = count > 0
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (copiedNotice) "تم نسخ كل التقارير الشاملة ✓" else "نسخ كل التقارير الشاملة (زر واحد)",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+            }
+
+            Spacer(Modifier.height(6.dp))
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = {
@@ -273,7 +292,7 @@ fun TempDiagnosticsSheet(onDismiss: () -> Unit) {
                 ) {
                     Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (copiedNotice) "تم النسخ ✓" else "نسخ التقرير الكامل")
+                    Text("نسخ تقرير الفحص فقط")
                 }
 
                 OutlinedButton(

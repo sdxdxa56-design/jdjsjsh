@@ -977,6 +977,7 @@ class FloatingAiAssistantService : Service() {
             ).apply { marginEnd = dp(6) }
             setOnClickListener {
                 currentSession = ProAiStorage.createNewSession(applicationContext)
+                app.nasaqdeck.android.pro.browser.ProBrowserManager.reloadFromSharedSession(applicationContext)
                 showSessionPicker = false
                 refreshSessionPickerBar()
                 refreshChatStatusAndHeader()
@@ -1004,6 +1005,7 @@ class FloatingAiAssistantService : Service() {
                 setOnClickListener {
                     ProAiStorage.setActiveSessionId(applicationContext, s.id)
                     currentSession = s
+                    app.nasaqdeck.android.pro.browser.ProBrowserManager.reloadFromSharedSession(applicationContext)
                     showSessionPicker = false
                     refreshSessionPickerBar()
                     refreshChatStatusAndHeader()

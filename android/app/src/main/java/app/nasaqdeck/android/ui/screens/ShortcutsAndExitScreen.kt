@@ -40,7 +40,9 @@ fun ShortcutsAndExitScreen(
     onResumeCheckpoint: (ResumeCheckpoint) -> Unit,
     onOpenMikrotikPortal: () -> Unit = {},
     onOpenStandaloneModules: () -> Unit = {},
-    onOpenProAi: () -> Unit = {}
+    onOpenProAi: () -> Unit = {},
+    onOpenNetworkMode: () -> Unit = {},
+    onOpenAccountSync: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val checkpoint = remember { NasaqStorage.loadCheckpoint(context) }
@@ -116,6 +118,56 @@ fun ShortcutsAndExitScreen(
                     )
                     Button(onClick = onOpenMikrotikPortal, modifier = Modifier.fillMaxWidth()) {
                         Text("فتح صفحة تسجيل دخول الواي فاي الآن")
+                    }
+                }
+            }
+        }
+
+        // Hidden Android Network Mode (4G/5G/LTE Radio Info) Card
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF102A3A)), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.NetworkCell, null, tint = NasaqTeal)
+                        Spacer(Modifier.width(8.dp))
+                        Text("تبديل وضع الشبكة المخفية (4G / 5G / LTE)", fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        "اختصار مباشر لقوائم معلومات الراديو وإعدادات الاختبار والشبكة الخلوية والتجوال و APN.",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 12.sp
+                    )
+                    Button(
+                        onClick = onOpenNetworkMode,
+                        colors = ButtonDefaults.buttonColors(containerColor = NasaqTeal, contentColor = Color(0xFF041311)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("فتح إعدادات وضع الشبكة المخفية", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // User Account & Google Drive AppData Sync Card
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1E223D)), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.CloudSync, null, tint = NasaqGold)
+                        Spacer(Modifier.width(8.dp))
+                        Text("حسابك ومزامنة بياناتك عبر Google Drive", fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        "تسجيل دخول بالبريد الإلكتروني + حفظ واستعادة محادثاتك والذاكرة والمهام والردود وروابط التبويبات على حسابك في Drive فقط (بدون رفع كلمات السر أو ملفات الكوكيز).",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 12.sp
+                    )
+                    Button(
+                        onClick = onOpenAccountSync,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5), contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("فتح الحساب والنسخ الاحتياطي السحابي", fontWeight = FontWeight.Bold)
                     }
                 }
             }

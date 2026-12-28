@@ -21,6 +21,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+import app.nasaqdeck.android.pro.ProAiMessage
+import app.nasaqdeck.android.pro.ProAiStorage
 import app.nasaqdeck.android.pro.ProSecretsVault
 import app.nasaqdeck.android.pro.SecretEntry
 import kotlinx.coroutines.CoroutineScope
@@ -131,7 +133,7 @@ data class BrowserAgentUiState(
     val statusMessage: String = "جاهز — اكتب أمرك ليبدأ المتصفح الذكي بالتنفيذ",
     val goal: String = "",
     val currentStep: Int = 0,
-    val maxSteps: Int = 24,
+    val maxSteps: Int = 100,
     val pauseReason: String? = null
 )
 
@@ -143,6 +145,7 @@ data class BrowserAgentUiState(
 object ProBrowserManager {
     private const val PREF_BROWSER = "nasaq_pro_browser_prefs_v1"
     private const val KEY_DEFAULT_IDENTITY_ID = "default_identity_secret_id"
+    private const val KEY_SAVED_TAB_URLS = "saved_tab_urls_json"
     private const val DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
     private const val MOBILE_UA =
@@ -206,9 +209,90 @@ object ProBrowserManager {
     fun ensureInitialized(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        reloadFromSharedSession(ctx)
         if (tabsMap.isEmpty()) {
-            createTab(ctx, "https://www.google.com", switchTo = true)
+            val savedUrls = loadSavedTabUrls(ctx)
+            if (savedUrls.isNotEmpty()) {
+                savedUrls.take(6).forEachIndexed { idx, url ->
+                    createTab(ctx, url, switchTo = idx == 0)
+                }
+            } else {
+                createTab(ctx, "https://www.google.com", switchTo = true)
+            }
         }
+    }
+
+    fun reloadFromSharedSession(context: Context) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        val session = ProAiStorage.getOrCreateActiveSession(ctx)
+        _chatFlow.value = session.messages.takeLast(80).map { m ->
+            BrowserChatEntry(
+                id = m.id,
+                role = m.role,
+                text = m.text,
+                executionLog = m.executionLog,
+                timestamp = m.timestamp
+            )
+        }
+        _memoryFlow.value = LinkedHashMap(session.workingMemory)
+    }
+
+    fun startNewSharedConversation(context: Context) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        ProAiStorage.createNewSession(ctx)
+        _chatFlow.value = emptyList()
+        _memoryFlow.value = emptyMap()
+    }
+
+    fun restoreTabsFromBackup(context: Context, urls: List<String>) {
+        val clean = urls.map { it.trim() }.filter { it.startsWith("http://") || it.startsWith("https://") }.take(6)
+        if (clean.isEmpty()) return
+        val ctx = context.applicationContext
+        saveTabUrlsSnapshot(ctx, clean)
+        CoroutineScope(Dispatchers.Main).launch {
+            tabsMap.values.forEach { tab ->
+                runCatching {
+                    (tab.webView.parent as? ViewGroup)?.removeView(tab.webView)
+                    tab.webView.stopLoading()
+                    tab.webView.destroy()
+                }
+            }
+            tabsMap.clear()
+            _activeTabIdFlow.value = ""
+            clean.forEachIndexed { idx, url ->
+                createTab(ctx, url, switchTo = idx == 0)
+            }
+        }
+    }
+
+    fun saveTabUrlsSnapshot(context: Context, explicitUrls: List<String>? = null) {
+        val urls = explicitUrls ?: tabsMap.values
+            .map { it.info.url.trim() }
+            .filter { it.isNotBlank() && it != "about:blank" }
+            .take(8)
+        runCatching {
+            val arr = JSONArray()
+            urls.forEach { arr.put(it) }
+            context.applicationContext
+                .getSharedPreferences(PREF_BROWSER, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_TAB_URLS, arr.toString())
+                .apply()
+        }
+    }
+
+    private fun loadSavedTabUrls(context: Context): List<String> {
+        val raw = context.applicationContext
+            .getSharedPreferences(PREF_BROWSER, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_TAB_URLS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length())
+                .map { arr.optString(it, "").trim() }
+                .filter { it.startsWith("http://") || it.startsWith("https://") }
+        }.getOrDefault(emptyList())
     }
 
     // ---------- Default Identity (Gmail + Password for Account Creation across all sites) ----------
@@ -261,11 +345,46 @@ object ProBrowserManager {
 
     fun appendChat(entry: BrowserChatEntry) {
         _chatFlow.value = (_chatFlow.value + entry).takeLast(80)
+        val ctx = appContext ?: return
+        runCatching {
+            val session = ProAiStorage.getOrCreateActiveSession(ctx)
+            val roleMapped = when (entry.role) {
+                "user" -> "user"
+                "system" -> "assistant"
+                else -> "assistant"
+            }
+            val textMapped = if (entry.role == "system" && !entry.text.startsWith("[النظام]")) {
+                "[المتصفح] ${entry.text}"
+            } else {
+                entry.text
+            }
+            val activeUrl = getActiveTabInfo()?.url.orEmpty()
+            val activeTitle = getActiveTabInfo()?.title.orEmpty()
+            ProAiStorage.appendMessageToSession(
+                context = ctx,
+                sessionId = session.id,
+                message = ProAiMessage(
+                    id = entry.id,
+                    role = roleMapped,
+                    text = textMapped,
+                    timestamp = entry.timestamp,
+                    screenContextLabel = if (activeTitle.isNotBlank()) "متصفح: ${activeTitle.take(36)}" else "متصفح نَسَق AI",
+                    executionLog = entry.executionLog
+                ),
+                screenPkg = "browser:${runCatching { android.net.Uri.parse(activeUrl).host.orEmpty() }.getOrDefault("")}",
+                screenLabel = activeTitle.take(40)
+            )
+        }
     }
 
     fun clearChat() {
-        _chatFlow.value = emptyList()
-        _memoryFlow.value = emptyMap()
+        val ctx = appContext
+        if (ctx != null) {
+            startNewSharedConversation(ctx)
+        } else {
+            _chatFlow.value = emptyList()
+            _memoryFlow.value = emptyMap()
+        }
     }
 
     fun updateMemory(updates: Map<String, String>) {
@@ -273,6 +392,11 @@ object ProBrowserManager {
         val next = LinkedHashMap(_memoryFlow.value)
         updates.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) next[k.trim()] = v.trim() }
         _memoryFlow.value = next
+        val ctx = appContext ?: return
+        runCatching {
+            val session = ProAiStorage.getOrCreateActiveSession(ctx)
+            ProAiStorage.updateSessionWorkingMemory(ctx, session.id, updates)
+        }
     }
 
     fun formatChatAsText(): String {
@@ -410,6 +534,7 @@ object ProBrowserManager {
 
     private fun emitTabs() {
         _tabsFlow.value = tabsMap.values.map { it.info }
+        appContext?.let { ctx -> saveTabUrlsSnapshot(ctx) }
     }
 
     @SuppressLint("SetJavaScriptEnabled")

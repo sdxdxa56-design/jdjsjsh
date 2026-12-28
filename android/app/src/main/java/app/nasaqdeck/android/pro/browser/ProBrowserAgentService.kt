@@ -16,6 +16,7 @@ import app.nasaqdeck.android.NasaqApplication
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
 import app.nasaqdeck.android.pro.ProAiStorage
 import app.nasaqdeck.android.pro.ProGeminiClient
+import app.nasaqdeck.android.pro.ProUnifiedDiagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +25,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Foreground Service keeping the Built-in AI Browser running autonomously
@@ -43,35 +46,65 @@ class ProBrowserAgentService : Service() {
         ProBrowserManager.ensureInitialized(applicationContext)
         when (intent?.action) {
             ACTION_STOP -> {
+                clearCheckpoint()
                 stopActiveTask("تم إيقاف المتصفح الذكي يدوياً.")
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_RESUME -> {
-                val goal = ProBrowserManager.agentStateFlow.value.goal
+                val cp = loadCheckpoint()
+                val goal = cp?.goal?.ifBlank { ProBrowserManager.agentStateFlow.value.goal }
+                    ?: ProBrowserManager.agentStateFlow.value.goal
                 if (goal.isNotBlank()) {
                     startForegroundProgress("جاري استكمال المهمة في المتصفح الذكي...")
-                    launchAgentLoop(goal, isResume = true)
+                    launchAgentLoop(goal, isResume = true, checkpoint = cp)
                 }
             }
             ACTION_RUN_TASK -> {
                 val goal = intent.getStringExtra(EXTRA_GOAL)?.trim().orEmpty()
                 if (goal.isNotBlank()) {
+                    clearCheckpoint()
                     startForegroundProgress("بدء تنفيذ المهمة: ${goal.take(40)}")
-                    launchAgentLoop(goal, isResume = false)
+                    launchAgentLoop(goal, isResume = false, checkpoint = null)
+                }
+            }
+            null -> {
+                // OS restarted the service in the background: seamlessly resume from exact saved step!
+                val cp = loadCheckpoint()
+                if (cp != null && cp.isRunning && cp.goal.isNotBlank()) {
+                    TempDiagnosticsInspector.log("PRO_BROWSER_SVC", "Auto-resuming after OS restart at step ${cp.step + 1}")
+                    startForegroundProgress("استئناف تلقائي بعد إعادة تشغيل النظام (خطوة ${cp.step + 1})...")
+                    launchAgentLoop(cp.goal, isResume = true, checkpoint = cp, wasBackgroundRestart = true)
+                } else {
+                    stopSelf()
+                    return START_NOT_STICKY
                 }
             }
         }
         return START_STICKY
     }
 
-    private fun acquireWakeLock() {
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep checkpoint safe and avoid stopping autonomous task when user swipes app away
+        ProBrowserManager.saveTabUrlsSnapshot(applicationContext)
+        val cp = loadCheckpoint()
+        if (cp != null && cp.isRunning) {
+            TempDiagnosticsInspector.log("PRO_BROWSER_SVC", "Task swiped away — preserving checkpoint at step ${cp.step}")
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun acquireWakeLock(forceRenew: Boolean = false) {
         runCatching {
-            if (wakeLock?.isHeld == true) return
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nasaqdeck:pro_browser_agent").apply {
-                acquire(20 * 60 * 1000L) // max 20 min safety cap
+            if (wakeLock == null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nasaqdeck:pro_browser_agent")
             }
+            if (wakeLock?.isHeld == true) {
+                if (!forceRenew) return
+                runCatching { wakeLock?.release() }
+            }
+            wakeLock?.acquire(45 * 60 * 1000L) // 45 min cap, renewed every 20 steps
         }
     }
 
@@ -79,6 +112,88 @@ class ProBrowserAgentService : Service() {
         runCatching {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         }
+    }
+
+    private data class AgentCheckpoint(
+        val goal: String,
+        val step: Int,
+        val isRunning: Boolean,
+        val lastFeedback: String,
+        val visitedTabSummaries: LinkedHashMap<String, String>,
+        val recentTabSwitches: List<String>,
+        val failureEvents: List<String>,
+        val quotaIssues: List<String>
+    )
+
+    private fun checkpointPrefs() = getSharedPreferences(PREF_CHECKPOINT, Context.MODE_PRIVATE)
+
+    private fun saveCheckpoint(
+        goal: String,
+        step: Int,
+        isRunning: Boolean,
+        lastFeedback: String,
+        visitedTabSummaries: Map<String, String>,
+        recentTabSwitches: List<String>,
+        failureEvents: List<String>,
+        quotaIssues: List<String>
+    ) {
+        runCatching {
+            val visitedObj = JSONObject()
+            visitedTabSummaries.forEach { (k, v) -> visitedObj.put(k, v) }
+            val obj = JSONObject().apply {
+                put("goal", goal)
+                put("step", step)
+                put("isRunning", isRunning)
+                put("lastFeedback", lastFeedback.take(1200))
+                put("visitedTabs", visitedObj)
+                put("recentSwitches", JSONArray(recentTabSwitches.takeLast(8)))
+                put("failures", JSONArray(failureEvents.takeLast(25)))
+                put("quotaIssues", JSONArray(quotaIssues.takeLast(15)))
+                put("updatedAt", System.currentTimeMillis())
+            }
+            checkpointPrefs().edit().putString(KEY_CHECKPOINT_JSON, obj.toString()).commit()
+        }
+    }
+
+    private fun loadCheckpoint(): AgentCheckpoint? {
+        val raw = checkpointPrefs().getString(KEY_CHECKPOINT_JSON, null) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            val visited = LinkedHashMap<String, String>()
+            o.optJSONObject("visitedTabs")?.let { vo ->
+                val it = vo.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    visited[k] = vo.optString(k, "")
+                }
+            }
+            val switches = mutableListOf<String>()
+            o.optJSONArray("recentSwitches")?.let { arr ->
+                for (i in 0 until arr.length()) switches.add(arr.optString(i, ""))
+            }
+            val failures = mutableListOf<String>()
+            o.optJSONArray("failures")?.let { arr ->
+                for (i in 0 until arr.length()) failures.add(arr.optString(i, ""))
+            }
+            val quotas = mutableListOf<String>()
+            o.optJSONArray("quotaIssues")?.let { arr ->
+                for (i in 0 until arr.length()) quotas.add(arr.optString(i, ""))
+            }
+            AgentCheckpoint(
+                goal = o.optString("goal", ""),
+                step = o.optInt("step", 0),
+                isRunning = o.optBoolean("isRunning", false),
+                lastFeedback = o.optString("lastFeedback", ""),
+                visitedTabSummaries = visited,
+                recentTabSwitches = switches,
+                failureEvents = failures,
+                quotaIssues = quotas
+            )
+        }.getOrNull()
+    }
+
+    private fun clearCheckpoint() {
+        checkpointPrefs().edit().remove(KEY_CHECKPOINT_JSON).apply()
     }
 
     private fun openBrowserPendingIntent(): PendingIntent {
@@ -164,15 +279,26 @@ class ProBrowserAgentService : Service() {
         ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = reason))
     }
 
-    private fun launchAgentLoop(goal: String, isResume: Boolean) {
+    private fun launchAgentLoop(
+        goal: String,
+        isResume: Boolean,
+        checkpoint: AgentCheckpoint? = null,
+        wasBackgroundRestart: Boolean = false
+    ) {
         agentJob?.cancel()
-        acquireWakeLock()
+        acquireWakeLock(forceRenew = true)
 
-        val maxSteps = 24
+        val maxSteps = 100
+        val startStep = if (isResume && checkpoint != null && checkpoint.step in 1 until maxSteps) {
+            checkpoint.step + 1
+        } else 1
+
         if (!isResume) {
             ProBrowserManager.appendChat(BrowserChatEntry(role = "user", text = goal))
+        } else if (wasBackgroundRestart) {
+            ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "↻ تم استئناف المهمة تلقائياً بعد إعادة تشغيل النظام من الخطوة $startStep/$maxSteps."))
         } else {
-            ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "▶ تم استكمال المهمة بعد تدخلك."))
+            ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "▶ تم استكمال المهمة من الخطوة $startStep/$maxSteps."))
         }
 
         val startUrl = ProBrowserManager.getActiveTabInfo()?.url.orEmpty()
@@ -184,7 +310,7 @@ class ProBrowserAgentService : Service() {
                 status = BrowserAgentRunStatus.RUNNING,
                 statusMessage = "جاري فحص الصفحة والتخطيط...",
                 goal = goal,
-                currentStep = 1,
+                currentStep = startStep,
                 maxSteps = maxSteps
             )
         }
@@ -192,31 +318,52 @@ class ProBrowserAgentService : Service() {
         val inspectOnly = isInspectOnlyIntent(goal)
 
         agentJob = serviceScope.launch {
-            var lastFeedback = if (isResume) "تم حل التحقق من قبل المستخدم — واصل تنفيذ المهمة من الصفحة الحالية." else ""
+            var lastFeedback = when {
+                isResume && checkpoint != null && checkpoint.lastFeedback.isNotBlank() ->
+                    checkpoint.lastFeedback + " | [تم الاستكمال من الخطوة $startStep من الصفحة الحالية]"
+                isResume -> "تم حل التحقق من قبل المستخدم — واصل تنفيذ المهمة من الصفحة الحالية."
+                else -> ""
+            }
             var finalStatus = "MAX_STEPS"
             var finalSummary = "انتهى الحد الأقصى للخطوات ($maxSteps)."
             var lastUrl = ""
             var lastActionFailed = false
             var unchangedScrollStreak = 0
             var lastScrollDir = ""
-            val recentTabSwitches = ArrayDeque<String>()
-            val visitedTabSummaries = LinkedHashMap<String, String>()
+            val recentTabSwitches = ArrayDeque<String>().apply {
+                checkpoint?.recentTabSwitches?.forEach { if (it.isNotBlank()) addLast(it) }
+            }
+            val visitedTabSummaries = LinkedHashMap<String, String>().apply {
+                checkpoint?.visitedTabSummaries?.let { putAll(it) }
+            }
+            val failureEvents = mutableListOf<String>().apply {
+                checkpoint?.failureEvents?.let { addAll(it) }
+            }
+            val quotaIssues = mutableListOf<String>().apply {
+                checkpoint?.quotaIssues?.let { addAll(it) }
+            }
+            var lastExecutedStep = startStep - 1
             var blockedSwitchInRow = 0
 
             try {
-                for (step in 1..maxSteps) {
+                for (step in startStep..maxSteps) {
+                    lastExecutedStep = step
+                    if (step % 20 == 0) acquireWakeLock(forceRenew = true)
+
                     val activeTabId = ProBrowserManager.getActiveTabId()
                     ProBrowserManager.updateAgentState {
-                        it.copy(currentStep = step, statusMessage = "خطوة $step/$maxSteps: قراءة الصفحة...")
+                        it.copy(currentStep = step, maxSteps = maxSteps, statusMessage = "خطوة $step/$maxSteps: قراءة الصفحة...")
                     }
                     updateProgressNotification(step, maxSteps, "قراءة الصفحة والتخطيط...")
+                    saveCheckpoint(goal, step, true, lastFeedback, visitedTabSummaries, recentTabSwitches.toList(), failureEvents, quotaIssues)
+                    ProBrowserManager.saveTabUrlsSnapshot(applicationContext)
 
                     ProBrowserManager.waitForLoadIdle(activeTabId, 5000L)
                     // Fast DOM-only mode on routine continuation steps; capture screenshot only on step 1, inspect-only, or failures
                     val curUrlPreview = ProBrowserManager.getActiveTabInfo()?.url.orEmpty()
                     val urlChanged = curUrlPreview != lastUrl
                     val needShot = ProAiStorage.isIncludeScreenshot(applicationContext) &&
-                        (step == 1 || inspectOnly || lastActionFailed || (urlChanged && step <= 2))
+                        (step == startStep || inspectOnly || lastActionFailed || (urlChanged && step <= startStep + 1))
                     val dom = ProBrowserManager.captureDomSnapshot(
                         activeTabId,
                         includeScreenshot = needShot
@@ -308,6 +455,7 @@ class ProBrowserAgentService : Service() {
 
                     if (!aiResp.ok) {
                         val err = aiResp.errorMessage ?: "خطأ غير معروف في Gemini"
+                        if (aiResp.needsKeyReplacement) quotaIssues.add("S$step: $err") else failureEvents.add("S$step API: $err")
                         ProBrowserTraceRecorder.recordNotice(
                             applicationContext,
                             runId,
@@ -349,6 +497,7 @@ class ProBrowserAgentService : Service() {
                     )
 
                     if (aiResp.quotaNotices.isNotEmpty()) {
+                        quotaIssues.addAll(aiResp.quotaNotices.distinct().take(3).map { "S$step: $it" })
                         ProBrowserManager.appendChat(
                             BrowserChatEntry(
                                 role = "system",
@@ -498,6 +647,9 @@ class ProBrowserAgentService : Service() {
                             unchangedScrollStreak = 0
                         }
                         lastActionFailed = !res.ok
+                        if (!res.ok) {
+                            failureEvents.add("S$step ${effectiveAct.type} [${res.reasonCode}]: ${effectiveAct.label}")
+                        }
 
                         ProBrowserTraceRecorder.recordAction(
                             context = applicationContext,
@@ -546,6 +698,7 @@ class ProBrowserAgentService : Service() {
                         lastFeedback = stepLog + if (unchangedScrollStreak >= 2) {
                             " | ⚠ تحذير: الصفحة لم تتحرك! ممنوع التمرير لنفس الاتجاه مجدداً — اضغط الزر بالاسم مباشرة أو اصعد للأعلى."
                         } else ""
+                        saveCheckpoint(goal, step, true, lastFeedback, visitedTabSummaries, recentTabSwitches.toList(), failureEvents, quotaIssues)
                     }
 
                     if (stopNow) break
@@ -554,14 +707,31 @@ class ProBrowserAgentService : Service() {
 
                 if (finalStatus == "MAX_STEPS") {
                     ProBrowserManager.updateAgentState {
-                        it.copy(status = BrowserAgentRunStatus.COMPLETED, statusMessage = "وصل للحد الأقصى (24 خطوة) — يمكنك الضغط على متابعة")
+                        it.copy(status = BrowserAgentRunStatus.COMPLETED, statusMessage = "وصل للحد الأقصى ($maxSteps خطوة) — يمكنك الضغط على متابعة")
                     }
-                    sendCompletionAlert("ℹ متصفح نَسَق دِك وصل للحد الأقصى", "تم تنفيذ 24 خطوة. افتح المتصفح لمراجعة النتيجة أو الضغط على متابعة.")
+                    sendCompletionAlert("ℹ متصفح نَسَق دِك وصل للحد الأقصى", "تم تنفيذ $maxSteps خطوة. افتح المتصفح لمراجعة النتيجة أو الضغط على متابعة.")
                 }
             } catch (_: CancellationException) {
                 finalStatus = "CANCELLED"
                 finalSummary = "تم إيقاف المهمة"
             } finally {
+                if (finalStatus == "PAUSED_USER_HELP") {
+                    saveCheckpoint(goal, lastExecutedStep, false, lastFeedback, visitedTabSummaries, recentTabSwitches.toList(), failureEvents, quotaIssues)
+                } else {
+                    clearCheckpoint()
+                }
+                ProUnifiedDiagnostics.recordTaskAudit(
+                    context = applicationContext,
+                    goal = goal,
+                    status = finalStatus,
+                    summary = finalSummary,
+                    stepsExecuted = lastExecutedStep,
+                    maxSteps = maxSteps,
+                    visitedUrls = visitedTabSummaries.values.toList(),
+                    failureEvents = failureEvents,
+                    quotaIssues = quotaIssues,
+                    wasBackgroundKilled = wasBackgroundRestart
+                )
                 ProBrowserTraceRecorder.finishRun(applicationContext, runId, finalStatus, finalSummary)
                 if (activeRunId == runId) activeRunId = null
                 releaseWakeLock()
@@ -599,6 +769,8 @@ class ProBrowserAgentService : Service() {
 
         private const val NOTIF_PROGRESS_ID = 5100
         private const val NOTIF_ALERT_ID = 5105
+        private const val PREF_CHECKPOINT = "nasaq_browser_agent_checkpoint_v1"
+        private const val KEY_CHECKPOINT_JSON = "checkpoint_json"
 
         fun startTask(context: Context, goal: String) {
             val intent = Intent(context, ProBrowserAgentService::class.java).apply {

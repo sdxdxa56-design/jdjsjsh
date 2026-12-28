@@ -27,8 +27,8 @@ data class ServiceAccountCredentials(
 
 data class RemoteForceUpdateState(
     val forceUpdateEnabled: Boolean = false,
-    val minRequiredVersionCode: Long = 10013L,
-    val latestVersionName: String = "1.9.0",
+    val minRequiredVersionCode: Long = 10015L,
+    val latestVersionName: String = "1.9.2",
     val updateApkUrl: String = "",
     val apkpureStoreUrl: String = "https://apkpure.com/ar/p/app.nasaqdeck.android",
     val releaseNotes: String = ""
@@ -169,6 +169,39 @@ object FirebaseAdminRestClient {
             if (code !in 200..299) {
                 error("فشل إرسال الإشعار ($code): $resp")
             }
+
+            // CRITICAL: Android suppresses onMessageReceived for background notification+data pushes.
+            // Send a companion HIGH-priority DATA-ONLY push so background devices immediately wake up and refresh!
+            if (triggerForceUpdateRefresh) {
+                runCatching {
+                    val dataOnlyPayload = JSONObject().apply {
+                        put("message", JSONObject().apply {
+                            put("topic", "all_users")
+                            put("data", JSONObject().apply {
+                                put("title", title)
+                                put("body", body)
+                                put("force_update", "true")
+                                put("ts", System.currentTimeMillis().toString())
+                            })
+                            put("android", JSONObject().apply {
+                                put("priority", "HIGH")
+                            })
+                        })
+                    }
+                    val dConn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        doOutput = true
+                        connectTimeout = 15_000
+                        readTimeout = 20_000
+                        setRequestProperty("Authorization", "Bearer $token")
+                        setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    }
+                    dConn.outputStream.use { it.write(dataOnlyPayload.toString().toByteArray(Charsets.UTF_8)) }
+                    dConn.responseCode
+                    dConn.disconnect()
+                }
+            }
+
             val msgName = runCatching { JSONObject(resp).optString("name") }.getOrDefault("")
             msgName.ifBlank { "sent" }
         }
@@ -296,8 +329,8 @@ object FirebaseAdminRestClient {
 
             RemoteForceUpdateState(
                 forceUpdateEnabled = strParam("force_update_enabled", "false").equals("true", ignoreCase = true),
-                minRequiredVersionCode = strParam("min_required_version_code", "10013").toLongOrNull() ?: 10013L,
-                latestVersionName = strParam("latest_version_name", "1.9.0"),
+                minRequiredVersionCode = strParam("min_required_version_code", "10015").toLongOrNull() ?: 10015L,
+                latestVersionName = strParam("latest_version_name", "1.9.2"),
                 updateApkUrl = strParam("update_apk_url", ""),
                 apkpureStoreUrl = strParam("apkpure_store_url", "https://apkpure.com/ar/p/app.nasaqdeck.android"),
                 releaseNotes = strParam("update_release_notes", "")
@@ -313,60 +346,66 @@ object FirebaseAdminRestClient {
             val token = fetchAccessToken(creds).getOrThrow()
             val endpoint = "https://firebaseremoteconfig.googleapis.com/v1/projects/${creds.projectId}/remoteConfig"
 
-            // Step 1: Fetch current template + ETag
-            val getConn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 15_000
-                readTimeout = 15_000
-                setRequestProperty("Authorization", "Bearer $token")
+            // Retry once automatically on HTTP 412 (ETag race/mismatch) and preserve existing valueType to avoid HTTP 400!
+            var lastError = ""
+            for (attempt in 1..2) {
+                val getConn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 15_000
+                    readTimeout = 15_000
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+                val getCode = getConn.responseCode
+                val rawEtag = getConn.getHeaderField("ETag")?.trim().orEmpty()
+                val etag = if (rawEtag.isBlank()) "*" else rawEtag
+                val currentBody = readResponseText(getConn)
+                getConn.disconnect()
+
+                val root = if (getCode in 200..299 && currentBody.isNotBlank()) {
+                    runCatching { JSONObject(currentBody) }.getOrElse { JSONObject() }
+                } else {
+                    JSONObject()
+                }
+                val params = root.optJSONObject("parameters") ?: JSONObject()
+
+                fun putSafeParam(key: String, value: String, fallbackType: String = "STRING") {
+                    val existing = params.optJSONObject(key)
+                    // Preserve console parameter's existing valueType (e.g. STRING vs BOOLEAN/NUMBER) to prevent HTTP 400!
+                    val existingType = existing?.optString("valueType")?.takeIf { it.isNotBlank() } ?: fallbackType
+                    val entry = existing ?: JSONObject()
+                    entry.put("defaultValue", JSONObject().apply { put("value", value) })
+                    entry.put("valueType", existingType)
+                    params.put(key, entry)
+                }
+
+                putSafeParam("force_update_enabled", if (state.forceUpdateEnabled) "true" else "false", "BOOLEAN")
+                putSafeParam("min_required_version_code", state.minRequiredVersionCode.toString(), "NUMBER")
+                putSafeParam("latest_version_name", state.latestVersionName.trim(), "STRING")
+                putSafeParam("update_apk_url", state.updateApkUrl.trim(), "STRING")
+                putSafeParam("apkpure_store_url", state.apkpureStoreUrl.trim(), "STRING")
+                putSafeParam("update_release_notes", state.releaseNotes.trim(), "STRING")
+
+                root.put("parameters", params)
+
+                val putConn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "PUT"
+                    doOutput = true
+                    connectTimeout = 15_000
+                    readTimeout = 20_000
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("If-Match", if (attempt == 2) "*" else etag)
+                }
+                putConn.outputStream.use { it.write(root.toString().toByteArray(Charsets.UTF_8)) }
+
+                val putCode = putConn.responseCode
+                val putBody = readResponseText(putConn)
+                putConn.disconnect()
+                if (putCode in 200..299) return@runCatching
+                lastError = "فشل نشر Remote Config ($putCode): $putBody"
+                if (putCode != 412 && putCode != 400) break
             }
-            val getCode = getConn.responseCode
-            val etag = getConn.getHeaderField("ETag") ?: "*"
-            val currentBody = readResponseText(getConn)
-            getConn.disconnect()
-
-            val root = if (getCode in 200..299 && currentBody.isNotBlank()) {
-                JSONObject(currentBody)
-            } else {
-                JSONObject()
-            }
-            val params = root.optJSONObject("parameters") ?: JSONObject()
-
-            fun putStringParam(key: String, value: String, valueType: String = "STRING") {
-                params.put(key, JSONObject().apply {
-                    put("defaultValue", JSONObject().apply {
-                        put("value", value)
-                    })
-                    put("valueType", valueType)
-                })
-            }
-
-            putStringParam("force_update_enabled", if (state.forceUpdateEnabled) "true" else "false", "BOOLEAN")
-            putStringParam("min_required_version_code", state.minRequiredVersionCode.toString(), "NUMBER")
-            putStringParam("latest_version_name", state.latestVersionName.trim(), "STRING")
-            putStringParam("update_apk_url", state.updateApkUrl.trim(), "STRING")
-            putStringParam("apkpure_store_url", state.apkpureStoreUrl.trim(), "STRING")
-            putStringParam("update_release_notes", state.releaseNotes.trim(), "STRING")
-
-            root.put("parameters", params)
-
-            val putConn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "PUT"
-                doOutput = true
-                connectTimeout = 15_000
-                readTimeout = 20_000
-                setRequestProperty("Authorization", "Bearer $token")
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("If-Match", etag)
-            }
-            putConn.outputStream.use { it.write(root.toString().toByteArray(Charsets.UTF_8)) }
-
-            val putCode = putConn.responseCode
-            val putBody = readResponseText(putConn)
-            putConn.disconnect()
-            if (putCode !in 200..299) {
-                error("فشل نشر Remote Config ($putCode): $putBody")
-            }
+            error(lastError.ifBlank { "فشل نشر Remote Config" })
         }
     }
 

@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity() {
                         Scaffold(
                             containerColor = NasaqObsidian,
                             topBar = {
-                                if (selectedTab != 10) {
+                                if (selectedTab != 10 && selectedTab != 11 && selectedTab != 12) {
                                 TopAppBar(
                                     title = {
                                         Column {
@@ -209,6 +209,14 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                         if (!isAdminFlavor) {
+                                            IconButton(onClick = { selectedTab = 12 }) {
+                                                Icon(
+                                                    Icons.Default.AccountCircle,
+                                                    contentDescription = "الحساب والمزامنة",
+                                                    tint = NasaqGold,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
                                             IconButton(onClick = { showDeveloperAbout = true }) {
                                                 Icon(
                                                     Icons.Default.SupportAgent,
@@ -229,7 +237,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             bottomBar = {
-                                if (!isStandaloneFlavor && selectedTab != 10) {
+                                if (!isStandaloneFlavor && selectedTab != 10 && selectedTab != 11 && selectedTab != 12) {
                                     NavigationBar(containerColor = NasaqSurface) {
                                         val items = listOf(
                                             Triple("الوسائط", Icons.Default.VideoLibrary, 0),
@@ -279,7 +287,9 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onOpenMikrotikPortal = { selectedTab = 5 },
                                         onOpenStandaloneModules = { selectedTab = 6 },
-                                        onOpenProAi = { selectedTab = 9 }
+                                        onOpenProAi = { selectedTab = 9 },
+                                        onOpenNetworkMode = { selectedTab = 11 },
+                                        onOpenAccountSync = { selectedTab = 12 }
                                     )
                                     4 -> PdfVoiceReaderScreen(
                                         initialPdfUri = resumeTarget?.takeIf { it.type == "pdf" }?.uriString,
@@ -300,6 +310,8 @@ class MainActivity : ComponentActivity() {
                                         ProAiAssistantScreen(onOpenAiBrowser = { selectedTab = 10 })
                                     } else MediaGalleryScreen()
                                     10 -> if (BuildConfig.IS_PRO_EDITION) ProAiBrowserScreen(onCloseBrowser = { selectedTab = 9 }) else MediaGalleryScreen()
+                                    11 -> NetworkModeScreen(onBack = { selectedTab = 3 })
+                                    12 -> AccountSyncScreen(onBack = { selectedTab = 3 })
                                 }
                             }
 
@@ -349,6 +361,8 @@ private fun mapModuleKeyToTab(key: String): Int {
         "admin" -> 8
         "pro_ai" -> 9
         "pro_browser" -> 10
+        "network_mode" -> 11
+        "account_sync" -> 12
         else -> 0
     }
 }

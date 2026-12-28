@@ -4,8 +4,12 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -45,6 +49,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import app.nasaqdeck.android.pro.ProHumanityInspector
 import app.nasaqdeck.android.pro.ProSecretsVault
+import app.nasaqdeck.android.pro.ProUnifiedDiagnostics
 import app.nasaqdeck.android.pro.SecretEntry
 import app.nasaqdeck.android.pro.browser.BrowserAgentRunStatus
 import app.nasaqdeck.android.pro.browser.ProBrowserAgentService
@@ -558,9 +563,12 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
                                                 contentPadding = PaddingValues(horizontal = 6.dp)
                                             ) { Text("نسخ", fontSize = 10.5.sp, color = Color(0xFF38BDF8)) }
                                             TextButton(
-                                                onClick = { ProBrowserManager.clearChat() },
+                                                onClick = {
+                                                    ProBrowserManager.startNewSharedConversation(context)
+                                                    toastMsg = "تم بدء محادثة موحّدة جديدة مع العائم ✓"
+                                                },
                                                 contentPadding = PaddingValues(horizontal = 6.dp)
-                                            ) { Text("مسح", fontSize = 10.5.sp, color = Color(0xFFF87171)) }
+                                            ) { Text("محادثة جديدة", fontSize = 10.5.sp, color = Color(0xFF34D399)) }
                                         }
                                     }
                                     LazyColumn(
@@ -799,24 +807,64 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
                                         }
                                     }
                                     item {
+                                        val isIgnoringBattery = remember(agentState.status) {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                                val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                                                pm.isIgnoringBatteryOptimizations(context.packageName)
+                                            } else true
+                                        }
+                                        if (!isIgnoringBattery) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent(
+                                                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                                                Uri.parse("package:${context.packageName}")
+                                                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(Icons.Default.BatteryChargingFull, null, Modifier.size(14.dp), tint = Color(0xFFFBBF24))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("منع إيقاف المتصفح بالخلفية (استثناء البطارية)", fontSize = 10.3.sp, color = Color(0xFFFBBF24))
+                                            }
+                                        }
+                                    }
+                                    item {
+                                        val auditText = remember(agentState.status, agentState.currentStep) {
+                                            ProUnifiedDiagnostics.formatTaskGapAuditReport(context)
+                                        }
+                                        Surface(
+                                            color = Color(0xFF1A1424),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, Color(0xFF5B21B6)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text("مدقق فجوة المهمة (لماذا قصّر الوكيل؟)", fontSize = 11.2.sp, fontWeight = FontWeight.Bold, color = Color(0xFFC4B5FD))
+                                                Text(auditText.take(900), fontSize = 9.6.sp, lineHeight = 13.sp, color = Color(0xFFE2E8F0))
+                                            }
+                                        }
+                                    }
+                                    item {
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                                             Button(
                                                 onClick = {
                                                     traceStats = ProBrowserTraceRecorder.getStats(context)
                                                     humanityMetrics = ProHumanityInspector.analyze(context)
-                                                    val combined = buildString {
-                                                        appendLine(ProHumanityInspector.formatCopyableReport(context))
-                                                        appendLine()
-                                                        appendLine(ProBrowserTraceRecorder.formatReport(context))
-                                                    }
-                                                    copyText("التقرير الشامل للمتصفح والإنساني والحصص", combined)
+                                                    val len = ProUnifiedDiagnostics.copyAllReportsToClipboard(context)
+                                                    toastMsg = "تم نسخ كل التقارير الشاملة + تدقيق المهمة ($len حرف) ✓"
                                                 },
                                                 modifier = Modifier.weight(1.4f),
                                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED))
                                             ) {
                                                 Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp))
                                                 Spacer(Modifier.width(4.dp))
-                                                Text("نسخ التقرير الشامل", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                Text("نسخ كل التقارير (شامل + تدقيق)", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                                             }
                                             OutlinedButton(
                                                 onClick = {

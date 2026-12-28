@@ -47,23 +47,50 @@ object ProBrowserDomScript {
                 return origErr.apply(console, arguments);
             };
 
+            function extractToken(text) {
+                try {
+                    if (!text) return '';
+                    var tokRegex = /(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{24,}|AIza[0-9A-Za-z_-]{30,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-or-v1-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|AQ\.[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|xai-[A-Za-z0-9_-]{20,}|rnd_[A-Za-z0-9_-]{16,}|sbp_[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{24,}|vercel_[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b\d{8,11}:[A-Za-z0-9_-]{35}\b)/;
+                    var m = String(text).match(tokRegex);
+                    return m ? m[0] : '';
+                } catch (_) { return ''; }
+            }
+
+            function sendSecretPayload(email, username, password, token) {
+                try {
+                    if (!window.NasaqVaultBridge || !window.NasaqVaultBridge.onFormSecret) return;
+                    if (!(password || token || (email && username))) return;
+                    var sig = [location.hostname, email || '', username || '', password ? password.length : 0, token ? token.slice(0, 8) + ':' + token.length : ''].join('|');
+                    if (window.__nasaqLastSecretSig === sig) return;
+                    window.__nasaqLastSecretSig = sig;
+                    window.NasaqVaultBridge.onFormSecret(JSON.stringify({
+                        url: location.href,
+                        host: location.hostname,
+                        title: document.title || location.hostname,
+                        email: email || '',
+                        username: username || '',
+                        password: password || '',
+                        token: token || ''
+                    }));
+                } catch (_) {}
+            }
+
             function detectAndSendFormSecrets(root) {
                 try {
                     if (!window.NasaqVaultBridge || !window.NasaqVaultBridge.onFormSecret) return;
                     var scope = root || document;
-                    var inputs = scope.querySelectorAll('input');
+                    var inputs = scope.querySelectorAll('input, textarea');
                     var email = '', username = '', password = '', token = '';
-                    var tokRegex = /(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{24,}|AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9_-]{20,}|AQ\.[A-Za-z0-9_-]{20,})/;
                     for (var i = 0; i < inputs.length; i++) {
                         var el = inputs[i];
                         var v = (el.value || '').trim();
                         if (!v) continue;
+                        var tag = (el.tagName || '').toLowerCase();
                         var t = (el.type || '').toLowerCase();
                         var meta = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('autocomplete') || '')).toLowerCase();
-                        if (tokRegex.test(v)) {
-                            token = v.match(tokRegex)[0];
-                        }
-                        if (t === 'password' && v.length >= 3) {
+                        var foundTok = extractToken(v);
+                        if (foundTok && !token) token = foundTok;
+                        if (tag === 'input' && t === 'password' && v.length >= 3) {
                             password = v;
                         } else if ((t === 'email' || meta.indexOf('email') !== -1 || (v.indexOf('@') > 0 && v.indexOf('.') > 0 && v.indexOf(' ') === -1)) && !email) {
                             email = v;
@@ -71,17 +98,7 @@ object ProBrowserDomScript {
                             username = v;
                         }
                     }
-                    if (password || token || (email && username)) {
-                        window.NasaqVaultBridge.onFormSecret(JSON.stringify({
-                            url: location.href,
-                            host: location.hostname,
-                            title: document.title || location.hostname,
-                            email: email,
-                            username: username,
-                            password: password,
-                            token: token
-                        }));
-                    }
+                    sendSecretPayload(email, username, password, token);
                 } catch (_) {}
             }
 
@@ -89,13 +106,50 @@ object ProBrowserDomScript {
                 detectAndSendFormSecrets(e.target || document);
             }, true);
 
+            document.addEventListener('change', function(e) {
+                var target = e.target;
+                if (!target) return;
+                var tag = (target.tagName || '').toLowerCase();
+                if (tag === 'input' || tag === 'textarea') {
+                    detectAndSendFormSecrets(target.form || document);
+                }
+            }, true);
+
+            document.addEventListener('blur', function(e) {
+                var target = e.target;
+                if (!target) return;
+                var tag = (target.tagName || '').toLowerCase();
+                if (tag === 'input' || tag === 'textarea') {
+                    var tok = extractToken(target.value || '');
+                    if (tok) {
+                        sendSecretPayload('', '', '', tok);
+                    } else if ((target.type || '').toLowerCase() === 'password' && (target.value || '').trim().length >= 3) {
+                        detectAndSendFormSecrets(target.form || document);
+                    }
+                }
+            }, true);
+
+            document.addEventListener('copy', function() {
+                try {
+                    if (!window.NasaqVaultBridge || !window.NasaqVaultBridge.onFormSecret) return;
+                    var sel = (window.getSelection ? String(window.getSelection() || '') : '').trim();
+                    var tok = extractToken(sel);
+                    if (tok) {
+                        sendSecretPayload('', '', '', tok);
+                    }
+                } catch (_) {}
+            }, true);
+
             document.addEventListener('click', function(e) {
                 try {
                     var btn = e.target && e.target.closest ? e.target.closest('button,input[type=submit],a[role=button]') : null;
                     if (!btn) return;
                     var lbl = ((btn.innerText || btn.value || btn.getAttribute('aria-label') || '') + '').toLowerCase();
-                    if (/sign\s?in|log\s?in|sign\s?up|register|create\s?account|continue|next|submit|دخول|تسجيل|إنشاء|متابعة/.test(lbl)) {
+                    if (/sign\s?in|log\s?in|sign\s?up|register|create\s?account|continue|next|submit|save|copy|generate|create\s?key|دخول|تسجيل|إنشاء|متابعة|حفظ|نسخ/.test(lbl)) {
                         detectAndSendFormSecrets(btn.form || document);
+                        var container = btn.closest('div,section,form,dialog,[role="dialog"]') || document;
+                        var textTok = extractToken((container.innerText || '').slice(0, 6000));
+                        if (textTok) sendSecretPayload('', '', '', textTok);
                     }
                 } catch (_) {}
             }, true);
