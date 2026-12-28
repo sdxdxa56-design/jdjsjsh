@@ -316,6 +316,8 @@ class ProBrowserAgentService : Service() {
         }
 
         val inspectOnly = isInspectOnlyIntent(goal)
+        val followUpTask = isResume || isFollowUpGoal(goal)
+        val runStartChatSize = ProBrowserManager.chatFlow.value.size
 
         agentJob = serviceScope.launch {
             var lastFeedback = when {
@@ -432,7 +434,9 @@ class ProBrowserAgentService : Service() {
                     val preferredModel = ProAiStorage.getSelectedModel(applicationContext)
                     val loopWarn = ProBrowserTraceRecorder.getLoopWarning()
                     val stepPrompt = buildString {
-                        appendLine("المهمة المطلوبة من المستخدم: $goal")
+                        appendLine("=== طلب المستخدم الحالي (نفّذه حرفياً — ممنوع العمل على مشروع آخر) ===")
+                        appendLine(goal)
+                        appendLine("التبويب النشط الآن: ${dom.title.take(55)} | ${dom.url.take(90)}")
                         appendLine("الخطوة الحالية: $step من $maxSteps")
                         if (visitedTabSummaries.size >= 2) {
                             appendLine("التبويبات التي تمت زيارتها بالفعل (لا ترجع لها إلا لضرورة قصوى):")
@@ -442,6 +446,14 @@ class ProBrowserAgentService : Service() {
                         }
                         if (lastFeedback.isNotBlank()) appendLine("نتيجة الخطوة السابقة: $lastFeedback")
                         if (!loopWarn.isNullOrBlank()) appendLine(loopWarn)
+                    }
+
+                    // For a fresh request that names its own topic/project, never poison the AI with stale failed turns from an earlier unrelated task!
+                    val allChats = ProBrowserManager.chatFlow.value
+                    val scopedChat = if (followUpTask) {
+                        allChats.takeLast(4)
+                    } else {
+                        allChats.drop(runStartChatSize.coerceAtMost(allChats.size)).takeLast(4)
                     }
 
                     ProBrowserManager.updateAgentState {
@@ -455,7 +467,7 @@ class ProBrowserAgentService : Service() {
                         userGoalPrompt = stepPrompt,
                         dom = dom,
                         workingMemory = ProBrowserManager.memoryFlow.value,
-                        recentChat = ProBrowserManager.chatFlow.value.takeLast(4),
+                        recentChat = scopedChat,
                         inspectOnly = inspectOnly
                     )
                     val aiMs = System.currentTimeMillis() - tAi
@@ -888,6 +900,16 @@ class ProBrowserAgentService : Service() {
             "don't execute", "do not execute", "read only", "just explain", "only look"
         )
         return strongReadOnlyPhrases.any { g.contains(it) }
+    }
+
+    private fun isFollowUpGoal(goal: String): Boolean {
+        val g = goal.lowercase().trim()
+        val followUps = listOf(
+            "اصلحه", "أصلحه", "صلحه", "كمل", "كمّل", "اكمل", "أكمل", "تابع", "واصل",
+            "نفسه", "نفس الشي", "جرب", "حاول", "اعد", "أعد", "نعم", "لا ", "عدله",
+            "continue", "resume", "retry", "fix it", "go on"
+        )
+        return followUps.any { g == it || g.startsWith(it) || (g.length <= 24 && g.contains(it)) }
     }
 
     override fun onDestroy() {
