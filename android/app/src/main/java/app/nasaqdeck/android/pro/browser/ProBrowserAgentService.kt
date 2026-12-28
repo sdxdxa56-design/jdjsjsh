@@ -328,6 +328,9 @@ class ProBrowserAgentService : Service() {
             var finalSummary = "انتهى الحد الأقصى للخطوات ($maxSteps)."
             var lastUrl = ""
             var lastActionFailed = false
+            var lastRealDomActionFailed = false
+            var consecutiveFillErrors = 0
+            var hadRealDomSuccessAfterFail = false
             var unchangedScrollStreak = 0
             var lastScrollDir = ""
             val recentTabSwitches = ArrayDeque<String>().apply {
@@ -346,6 +349,8 @@ class ProBrowserAgentService : Service() {
             var blockedSwitchInRow = 0
             var lastActionSig = ""
             var repeatedActionStreak = 0
+            var lastFillFailSig = ""
+            var repeatedFillFailStreak = 0
 
             try {
                 for (step in startStep..maxSteps) {
@@ -450,7 +455,7 @@ class ProBrowserAgentService : Service() {
                         userGoalPrompt = stepPrompt,
                         dom = dom,
                         workingMemory = ProBrowserManager.memoryFlow.value,
-                        recentChat = ProBrowserManager.chatFlow.value.takeLast(8),
+                        recentChat = ProBrowserManager.chatFlow.value.takeLast(4),
                         inspectOnly = inspectOnly
                     )
                     val aiMs = System.currentTimeMillis() - tAi
@@ -543,6 +548,26 @@ class ProBrowserAgentService : Service() {
                     for (act in actions) {
                         val aType = act.type.lowercase().trim()
                         if (aType == "done") {
+                            // Hard anti-hallucination guard: never allow claiming completion right after repeated failed fills/actions!
+                            if (consecutiveFillErrors >= 2 || (lastRealDomActionFailed && !hadRealDomSuccessAfterFail && failureEvents.isNotEmpty())) {
+                                val failHint = failureEvents.takeLast(2).joinToString(" | ").ifBlank { "فشل الإدخال/النقر" }
+                                val honestMsg = "⚠ تعذر إكمال المهمة فعلياً — تم منع الإعلان الكاذب عن النجاح بعد فشل الإجراءات على الصفحة ($failHint). يرجى مراجعة المتصفح أو المحاولة بطريقة أخرى."
+                                ProBrowserTraceRecorder.recordNotice(applicationContext, runId, step, "HALLUCINATED_DONE_BLOCKED", failHint)
+                                ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = honestMsg, stepIndex = step))
+                                ProBrowserManager.updateAgentState {
+                                    it.copy(
+                                        status = BrowserAgentRunStatus.PAUSED_USER_HELP,
+                                        statusMessage = "توقف: لم تكتمل المهمة فعلياً",
+                                        pauseReason = honestMsg
+                                    )
+                                }
+                                sendCompletionAlert("⚠ لم تكتمل المهمة في متصفح نَسَق دِك", honestMsg)
+                                finalStatus = "PAUSED_USER_HELP"
+                                finalSummary = honestMsg
+                                pausedForHelp = true
+                                stopNow = true
+                                break
+                            }
                             val summary = act.text?.takeIf { it.isNotBlank() } ?: aiResp.replyText.ifBlank { "تم تنفيذ كامل المهمة بنجاح." }
                             ProBrowserTraceRecorder.recordAction(
                                 applicationContext, runId, step, "done", act.label.ifBlank { "إنهاء المهمة" },
@@ -642,7 +667,23 @@ class ProBrowserAgentService : Service() {
                             blockedSwitchInRow = 0
                         }
 
-                        // Hard anti-repeat-click circuit breaker (stops Run x6 / close x3 loops!)
+                        // Hard anti-repeat-click circuit breaker (stops Run x6 / close x3 / GitHub blob re-click loops!)
+                        val curBlobFile = if (dom.url.contains("github.com/") && dom.url.contains("/blob/")) {
+                            dom.url.substringBefore('?').substringBefore('#').substringAfterLast('/').lowercase()
+                        } else ""
+                        val clickingSameBlobFile = aType == "click" && curBlobFile.length >= 3 &&
+                            effectiveAct.label.lowercase().contains(curBlobFile)
+                        if (clickingSameBlobFile) {
+                            val note = "⛔ الملف «$curBlobFile» مفتوح حالياً بالفعل! اقرأ محتواه من VISIBLE_PAGE_TEXT أو انتقل لإجراء آخر ولا تضغط عليه مجدداً."
+                            logs.add(note)
+                            ProBrowserTraceRecorder.recordAction(
+                                applicationContext, runId, step, "click", effectiveAct.label.ifBlank { curBlobFile },
+                                false, "ALREADY_ON_FILE_BLOCKED", "BREAKER", 0L, dom.domHash, dom.domHash,
+                                details = dom.url
+                            )
+                            break
+                        }
+
                         val currentActionSig = if (aType == "click") {
                             "click:${effectiveAct.elId ?: -1}:${effectiveAct.label.trim().lowercase().take(28)}"
                         } else {
@@ -691,8 +732,58 @@ class ProBrowserAgentService : Service() {
                             unchangedScrollStreak = 0
                         }
                         lastActionFailed = !res.ok
+                        val isRealDomAct = aType in setOf("click", "fill", "fill_secret", "select_option", "press_enter", "navigate_url")
+                        if (isRealDomAct) {
+                            if (res.ok) {
+                                lastRealDomActionFailed = false
+                                hadRealDomSuccessAfterFail = true
+                                if (aType == "fill" || aType == "fill_secret") {
+                                    consecutiveFillErrors = 0
+                                    repeatedFillFailStreak = 0
+                                    lastFillFailSig = ""
+                                }
+                            } else {
+                                lastRealDomActionFailed = true
+                                hadRealDomSuccessAfterFail = false
+                            }
+                        }
                         if (!res.ok) {
                             failureEvents.add("S$step ${effectiveAct.type} [${res.reasonCode}]: ${effectiveAct.label}")
+                            if (aType == "fill" || aType == "fill_secret") {
+                                consecutiveFillErrors++
+                                val fSig = "${effectiveAct.type}:${effectiveAct.elId ?: -1}:${dom.domHash}"
+                                if (fSig == lastFillFailSig) repeatedFillFailStreak++ else {
+                                    lastFillFailSig = fSig
+                                    repeatedFillFailStreak = 1
+                                }
+                                if (res.details.isNotBlank()) {
+                                    loopJumpNote += " (${res.details.take(100)})"
+                                }
+                                if (consecutiveFillErrors >= 3 || repeatedFillFailStreak >= 2) {
+                                    val fillErrDetail = res.details.take(120).ifBlank { res.reasonCode }
+                                    val repFillMsg = "⛔ تم إيقاف تكرار الكتابة الفاشلة (${effectiveAct.label.ifBlank { aType }}) [$fillErrDetail] لتفادي إهدار الخطوات. افتح الصفحة وتحقق من حقل الإدخال ثم اضغط متابعة."
+                                    ProBrowserTraceRecorder.recordAction(
+                                        applicationContext, runId, step, effectiveAct.type, effectiveAct.label.ifBlank { aType },
+                                        false, res.reasonCode, res.method, res.durationMs, res.domHashBefore, res.domHashAfter,
+                                        valueBefore = res.beforeValue, valueAfter = res.afterValue, details = res.details, isSecret = res.isSecret
+                                    )
+                                    logs.add(repFillMsg)
+                                    ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "⏸ $repFillMsg", stepIndex = step))
+                                    ProBrowserManager.updateAgentState {
+                                        it.copy(
+                                            status = BrowserAgentRunStatus.PAUSED_USER_HELP,
+                                            statusMessage = "توقف: تعذر الكتابة في الحقل",
+                                            pauseReason = repFillMsg
+                                        )
+                                    }
+                                    sendCompletionAlert("⏸ تعذر الكتابة في الصفحة", repFillMsg)
+                                    finalStatus = "PAUSED_USER_HELP"
+                                    finalSummary = repFillMsg
+                                    pausedForHelp = true
+                                    stopNow = true
+                                    break
+                                }
+                            }
                         }
 
                         ProBrowserTraceRecorder.recordAction(
@@ -713,7 +804,7 @@ class ProBrowserAgentService : Service() {
                             isSecret = res.isSecret
                         )
                         val mark = if (res.ok) "✓" else "✕"
-                        val extra = if (!res.ok || res.reasonCode == "SCREEN_UNCHANGED") " [${res.reasonCode}]" else ""
+                        val extra = if (!res.ok || res.reasonCode == "SCREEN_UNCHANGED" || res.reasonCode == "ALREADY_SAVED") " [${res.reasonCode}]" else ""
                         logs.add("$mark ${effectiveAct.label.ifBlank { effectiveAct.type }}$extra$loopJumpNote")
                         TempDiagnosticsInspector.log("PRO_BROWSER_ACT", "$mark S$step ${effectiveAct.type} [${res.reasonCode}] ${effectiveAct.label}")
 

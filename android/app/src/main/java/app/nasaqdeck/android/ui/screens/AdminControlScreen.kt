@@ -71,8 +71,8 @@ fun AdminControlScreen() {
     var uploadResult by remember { mutableStateOf<String?>(null) }
 
     var forceUpdateEnabled by remember { mutableStateOf(true) }
-    var minVersionCodeText by remember { mutableStateOf("10018") }
-    var latestVersionName by remember { mutableStateOf("1.9.5") }
+    var minVersionCodeText by remember { mutableStateOf("10019") }
+    var latestVersionName by remember { mutableStateOf("1.9.6") }
     var apkDownloadUrl by remember {
         mutableStateOf("https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.5-release.apk")
     }
@@ -478,12 +478,12 @@ fun AdminControlScreen() {
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    val currentLatestKnown = 10017L
+                    val currentLatestKnown = 10018L
                     val parsedMinCode = minVersionCodeText.toLongOrNull() ?: 0L
                     if (forceUpdateEnabled && parsedMinCode <= currentLatestKnown) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                "⚠ سبب عدم ظهور شاشة التحديث: الرقم ($parsedMinCode) أقل من أو يساوي إصدار التطبيق المثبت حالياً ($currentLatestKnown — v1.9.4)! لإجبار المستخدمين على التحديث يجب أن يكون أقل versionCode أكبر من $currentLatestKnown (مثلاً 10018).",
+                                "⚠ سبب عدم ظهور شاشة التحديث: الرقم ($parsedMinCode) أقل من أو يساوي إصدار التطبيق المثبت حالياً ($currentLatestKnown — v1.9.5)! لإجبار المستخدمين على التحديث يجب أن يكون أقل versionCode أكبر من $currentLatestKnown (مثلاً 10019).",
                                 color = Color(0xFFFBBF24),
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp
@@ -491,13 +491,13 @@ fun AdminControlScreen() {
                             OutlinedButton(
                                 onClick = {
                                     minVersionCodeText = (currentLatestKnown + 1L).toString()
-                                    if (latestVersionName == "1.9.4" || latestVersionName == "1.9.2" || latestVersionName.isBlank()) {
-                                        latestVersionName = "1.9.5"
+                                    if (latestVersionName == "1.9.5" || latestVersionName == "1.9.4" || latestVersionName == "1.9.2" || latestVersionName.isBlank()) {
+                                        latestVersionName = "1.9.6"
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("ضبط تلقائي لإجبار جميع المستخدمين (10018 / v1.9.5)", color = Color(0xFFFBBF24), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text("ضبط تلقائي لإجبار جميع المستخدمين (10019 / v1.9.6)", color = Color(0xFFFBBF24), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }

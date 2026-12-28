@@ -470,7 +470,27 @@ object ProSecretsVault {
             saveGeminiKeys(context, listOf(slot), slot.id)
             return listOf(slot)
         }
-        return parsed
+        // Auto-migrate misclassified DeepSeek keys (both OpenAI & DeepSeek start with "sk-")
+        var migrated = false
+        val fixed = parsed.map { slot ->
+            val lblLow = slot.label.lowercase()
+            if (lblLow.contains("deepseek") && slot.provider == GeminiApiKeySlot.PROVIDER_OPENAI) {
+                migrated = true
+                slot.copy(
+                    provider = GeminiApiKeySlot.PROVIDER_DEEPSEEK,
+                    exhausted = false,
+                    lastError = null,
+                    modelQuotas = emptyMap()
+                )
+            } else {
+                slot
+            }
+        }
+        if (migrated) {
+            saveGeminiKeys(context, fixed)
+            return fixed
+        }
+        return fixed
     }
 
     @Synchronized
@@ -536,7 +556,12 @@ object ProSecretsVault {
         customModel: String = ""
     ): GeminiApiKeySlot {
         val clean = rawKey.trim()
-        val resolvedProvider = provider?.takeIf { it.isNotBlank() } ?: GeminiApiKeySlot.detectProviderFromKey(clean)
+        val resolvedProvider = provider?.takeIf { it.isNotBlank() }
+            ?: if (customLabel.contains("deepseek", ignoreCase = true) && clean.startsWith("sk-")) {
+                GeminiApiKeySlot.PROVIDER_DEEPSEEK
+            } else {
+                GeminiApiKeySlot.detectProviderFromKey(clean)
+            }
         val slots = loadGeminiKeys(context).toMutableList()
         val existingIdx = slots.indexOfFirst { it.apiKey == clean }
         val target = if (existingIdx >= 0) {

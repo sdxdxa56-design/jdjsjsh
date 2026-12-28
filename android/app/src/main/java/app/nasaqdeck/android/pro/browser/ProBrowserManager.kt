@@ -42,6 +42,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
 import kotlin.coroutines.resume
 
@@ -1002,15 +1004,35 @@ object ProBrowserManager {
         val scrollH = obj.optInt("scrollHeight", 0)
         val atTop = obj.optBoolean("atTop", scrollY <= 24)
         val atBottom = obj.optBoolean("atBottom", false)
-        val domHash = obj.optString("hash", "")
+        var domHash = obj.optString("hash", "")
         val hasCaptcha = obj.optBoolean("hasCaptcha", false)
         val hasOtp = obj.optBoolean("hasOtp", false)
-        val visibleText = obj.optString("visibleText", "")
+        var visibleText = obj.optString("visibleText", "")
+
+        // Fallback for raw.githubusercontent.com / sandboxed plain-text pages where WebView CSP blocks JS execution
+        val isRawTextHost = url.contains("raw.githubusercontent.com", ignoreCase = true) ||
+            url.contains("gist.githubusercontent.com", ignoreCase = true)
+        var rawFallbackUsed = false
+        if (isRawTextHost && visibleText.isBlank()) {
+            val fetched = fetchPlainTextFallback(url)
+            if (fetched.isNotBlank()) {
+                visibleText = "[RAW_FILE_CONTENT]\n$fetched"
+                domHash = "raw_" + fetched.hashCode().toUInt().toString(16)
+                rawFallbackUsed = true
+            }
+        }
 
         val jsErrorsArr = obj.optJSONArray("consoleErrors") ?: JSONArray()
         val consoleErrors = buildList {
-            for (i in 0 until jsErrorsArr.length()) add(jsErrorsArr.optString(i))
-            tab.consoleErrors.takeLast(5).forEach { if (!contains(it)) add(it) }
+            for (i in 0 until jsErrorsArr.length()) {
+                val e = jsErrorsArr.optString(i)
+                if (rawFallbackUsed && e.contains("Blocked script execution", ignoreCase = true)) continue
+                add(e)
+            }
+            tab.consoleErrors.takeLast(5).forEach {
+                if (rawFallbackUsed && it.contains("Blocked script execution", ignoreCase = true)) return@forEach
+                if (!contains(it)) add(it)
+            }
         }
 
         val elsArr = obj.optJSONArray("elements") ?: JSONArray()
@@ -1060,7 +1082,8 @@ object ProBrowserManager {
             appendLine("INTERACTIVE_ELEMENTS (${elsArr.length()}):")
             appendLine(elsText.ifBlank { "(لا توجد عناصر تفاعلية واضحة — قد تكون الصفحة قيد التحميل أو فارغة)" })
             appendLine("VISIBLE_PAGE_TEXT:")
-            appendLine(visibleText.take(2800))
+            val maxText = if (isRawTextHost || url.contains("/blob/")) 3_200 else 2_000
+            appendLine(visibleText.take(maxText))
         }
 
         val screenshot = if (includeScreenshot) captureTabBitmapBase64(tab.id) else null
@@ -1084,6 +1107,29 @@ object ProBrowserManager {
             atTop = atTop,
             atBottom = atBottom
         )
+    }
+
+    private suspend fun fetchPlainTextFallback(targetUrl: String): String = withContext(Dispatchers.IO) {
+        if (!targetUrl.startsWith("https://")) return@withContext ""
+        runCatching {
+            val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4_000
+                readTimeout = 4_000
+                useCaches = false
+                setRequestProperty("Accept", "text/plain,*/*")
+            }
+            val code = conn.responseCode
+            val text = if (code in 200..299) {
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    val buf = CharArray(3_400)
+                    val read = reader.read(buf)
+                    if (read > 0) String(buf, 0, read) else ""
+                }
+            } else ""
+            conn.disconnect()
+            text.trim()
+        }.getOrDefault("")
     }
 
     private suspend fun captureTabBitmapBase64(tabId: String): String? {
@@ -1363,11 +1409,15 @@ object ProBrowserManager {
             }
 
             "save_memory" -> {
-                val k = action.memoryKey?.ifBlank { action.label } ?: "note"
-                val v = action.text.orEmpty()
+                val k = (action.memoryKey?.ifBlank { action.label } ?: "note").trim()
+                val v = action.text.orEmpty().trim()
                 if (v.isNotBlank()) {
-                    updateMemory(mapOf(k to v))
-                    BrowserActionExecResult(true, "OK", "SAVE_MEMORY", afterValue = k)
+                    if (_memoryFlow.value[k] == v) {
+                        BrowserActionExecResult(true, "ALREADY_SAVED", "SAVE_MEMORY", afterValue = k, details = "موجود مسبقاً")
+                    } else {
+                        updateMemory(mapOf(k to v))
+                        BrowserActionExecResult(true, "OK", "SAVE_MEMORY", afterValue = k)
+                    }
                 } else {
                     BrowserActionExecResult(false, "EMPTY_VALUE", "SAVE_MEMORY")
                 }

@@ -270,6 +270,18 @@ object ProBrowserDomScript {
                 }
 
                 var bodyText = ((document.body && document.body.innerText) || '').replace(/\n{3,}/g, '\n\n').replace(/[ \t]+/g, ' ').trim();
+                // On GitHub blob/file pages, surface actual code snippet instead of navigation chrome
+                try {
+                    if (/github\.com\/.+\/blob\//.test(location.href || '')) {
+                        var codeArea = document.getElementById('read-only-cursor-text-area') || document.querySelector('pre, .react-code-text, .blob-wrapper');
+                        if (codeArea) {
+                            var codeTxt = ((codeArea.value || codeArea.innerText || '') + '').trim();
+                            if (codeTxt.length > 40) {
+                                bodyText = '[FILE_CONTENT]\n' + codeTxt.slice(0, 3200);
+                            }
+                        }
+                    }
+                } catch (_) {}
                 var lowerBody = bodyText.toLowerCase();
                 var lowerTitle = (document.title || '').toLowerCase();
                 // Strict VISIBLE-only blocking CAPTCHA check (avoids false positives on invisible reCAPTCHA/Turnstile scripts in Render & AI Studio)
@@ -324,7 +336,7 @@ object ProBrowserDomScript {
                     hasCaptcha: hasCaptcha,
                     hasOtp: hasOtp,
                     consoleErrors: (window.__nasaqErrors || []).slice(-8),
-                    visibleText: bodyText.slice(0, 2200),
+                    visibleText: bodyText.slice(0, 3200),
                     elements: items
                 });
             } catch (e) {
@@ -497,15 +509,45 @@ object ProBrowserDomScript {
 
             try {
                 if (isCE && tag !== 'input' && tag !== 'textarea') {
-                    before = (el.innerText || '').slice(0, 60);
-                    el.innerHTML = '';
+                    before = (el.innerText || el.textContent || '').slice(0, 60);
+                    // 100% TrustedHTML-safe clear (never assign innerHTML — blocked by Trusted Types CSP on AI Studio!)
+                    try {
+                        var sel = window.getSelection ? window.getSelection() : null;
+                        if (sel && document.createRange) {
+                            var rng = document.createRange();
+                            rng.selectNodeContents(el);
+                            sel.removeAllRanges();
+                            sel.addRange(rng);
+                            try { document.execCommand('delete', false, null); } catch (_) {}
+                        }
+                    } catch (_) {}
+                    if ((el.textContent || '').length > 0) {
+                        try {
+                            while (el.firstChild) el.removeChild(el.firstChild);
+                        } catch (_) {}
+                    }
+                    try {
+                        el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: val }));
+                    } catch (_) {}
                     var okCmd = false;
                     try { okCmd = document.execCommand('insertText', false, val); } catch (_) {}
-                    if (!okCmd) el.textContent = val;
-                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    if (!okCmd || (val.length > 0 && (el.innerText || el.textContent || '').trim().length === 0)) {
+                        try {
+                            while (el.firstChild) el.removeChild(el.firstChild);
+                            el.appendChild(document.createTextNode(val));
+                        } catch (_) {
+                            try { el.textContent = val; } catch (_) {}
+                        }
+                    }
+                    try {
+                        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: val }));
+                    } catch (_) {
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
                     el.dispatchEvent(new Event('change', { bubbles: true }));
-                    var afterCE = (el.innerText || '').trim();
-                    var verifiedCE = afterCE.indexOf(val.trim().slice(0, 12)) !== -1 || (val === '' && afterCE === '');
+                    var afterCE = (el.innerText || el.textContent || '').trim();
+                    var needle = val.trim().slice(0, 12);
+                    var verifiedCE = (val === '' && afterCE === '') || (needle.length > 0 && afterCE.indexOf(needle) !== -1);
                     if ($submit) {
                         el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
                         el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
@@ -539,7 +581,7 @@ object ProBrowserDomScript {
                 }
                 return JSON.stringify({ ok: ok, reason: ok ? 'OK' : 'VALUE_MISMATCH', method: resolvedMethod || 'NATIVE_SETTER', before: before, after: afterVal.slice(0, 70) });
             } catch (e) {
-                return JSON.stringify({ ok: false, reason: 'FILL_ERROR', method: 'NATIVE_SETTER', details: String(e) });
+                return JSON.stringify({ ok: false, reason: 'FILL_ERROR', method: isCE ? 'CONTENTEDITABLE_SET' : 'NATIVE_SETTER', details: String(e).slice(0, 180) });
             }
         })();
         """.trimIndent()
