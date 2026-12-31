@@ -47,23 +47,34 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import app.nasaqdeck.android.cloud.CloudSyncManager
+import app.nasaqdeck.android.pro.ProAiProviderRouter
 import app.nasaqdeck.android.pro.ProContextDriftInspector
+import app.nasaqdeck.android.pro.ProGeminiClient
 import app.nasaqdeck.android.pro.ProHumanityInspector
 import app.nasaqdeck.android.pro.ProSecretsVault
 import app.nasaqdeck.android.pro.ProUnifiedDiagnostics
 import app.nasaqdeck.android.pro.SecretEntry
 import app.nasaqdeck.android.pro.browser.BrowserAgentRunStatus
+import app.nasaqdeck.android.pro.browser.BrowserDownloadStatus
 import app.nasaqdeck.android.pro.browser.ProBrowserAgentService
+import app.nasaqdeck.android.pro.browser.ProBrowserDownloads
 import app.nasaqdeck.android.pro.browser.ProBrowserManager
 import app.nasaqdeck.android.pro.browser.ProBrowserTraceRecorder
 import app.nasaqdeck.android.ui.theme.*
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 @Composable
-fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
+fun ProAiBrowserScreen(
+    onCloseBrowser: (() -> Unit)? = null,
+    onOpenSourceStudy: (() -> Unit)? = null
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
         ProBrowserManager.ensureInitialized(context)
+        ProBrowserDownloads.ensureLoaded(context)
     }
 
     val tabs by ProBrowserManager.tabsFlow.collectAsState()
@@ -71,6 +82,7 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
     val agentState by ProBrowserManager.agentStateFlow.collectAsState()
     val chatMessages by ProBrowserManager.chatFlow.collectAsState()
     val workingMemory by ProBrowserManager.memoryFlow.collectAsState()
+    val downloads by ProBrowserDownloads.downloadsFlow.collectAsState()
 
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
     var addressInput by remember(activeTab?.id, activeTab?.url) {
@@ -80,6 +92,14 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
     var panelExpanded by remember { mutableStateOf(false) }
     var panelTab by remember { mutableIntStateOf(0) } // 0=Chat, 1=Secrets/Identity, 2=Trace Inspector
     var showTabSwitcher by remember { mutableStateOf(false) }
+    var showDownloadsSheet by remember { mutableStateOf(false) }
+    var showKeyWizard by remember { mutableStateOf(false) }
+    var wizardKeyInput by remember { mutableStateOf("") }
+    var wizardBusy by remember { mutableStateOf(false) }
+    var wizardStatus by remember { mutableStateOf<String?>(null) }
+    val linkedGoogleEmails = remember(showKeyWizard, panelExpanded) {
+        CloudSyncManager.loadLinkedGoogleAccounts(context)
+    }
     var chromeFullscreen by remember { mutableStateOf(false) }
     var toastMsg by remember { mutableStateOf<String?>(null) }
 
@@ -214,15 +234,56 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
                             )
                         }
 
+                        // Quick AI Key Setup Wizard button
+                        IconButton(
+                            onClick = {
+                                showKeyWizard = !showKeyWizard
+                                showDownloadsSheet = false
+                                showTabSwitcher = false
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Key,
+                                contentDescription = "معالج مفاتيح الذكاء",
+                                tint = if (showKeyWizard) NasaqGold else NasaqMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+
+                        // Universal Downloads Manager button
+                        IconButton(
+                            onClick = {
+                                showDownloadsSheet = !showDownloadsSheet
+                                showKeyWizard = false
+                                showTabSwitcher = false
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            val activeDl = downloads.any { it.status == BrowserDownloadStatus.DOWNLOADING }
+                            Icon(
+                                Icons.Default.Download,
+                                contentDescription = "التنزيلات",
+                                tint = when {
+                                    activeDl -> Color(0xFF34D399)
+                                    showDownloadsSheet -> NasaqTeal
+                                    else -> NasaqMuted
+                                },
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+
                         // Fullscreen Chrome View Toggle
                         IconButton(
                             onClick = {
                                 chromeFullscreen = true
                                 showTabSwitcher = false
+                                showDownloadsSheet = false
+                                showKeyWizard = false
                                 panelExpanded = false
                                 toastMsg = "وضع ملء الشاشة (اضغط الأيقونة العائمة لإظهار الأدوات)"
                             },
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(28.dp)
                         ) {
                             Icon(
                                 Icons.Default.Fullscreen,
@@ -323,6 +384,189 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
                                 Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = Color(0xFFF87171), modifier = Modifier.size(16.dp))
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // 2b. Universal Downloads Manager Sheet (any file from any website + 1-tap SourceStudy bridge)
+        AnimatedVisibility(visible = showDownloadsSheet) {
+            Surface(color = Color(0xFF0C1628)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 240.dp)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("التنزيلات (${downloads.size}) — Downloads/NasaqDeck", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = NasaqTeal)
+                        TextButton(onClick = { showDownloadsSheet = false }, contentPadding = PaddingValues(0.dp)) {
+                            Text("إغلاق", fontSize = 11.sp, color = NasaqMuted)
+                        }
+                    }
+                    if (downloads.isEmpty()) {
+                        Text(
+                            "أي ملف تحمله من أي موقع (ZIP / APK / MP4 / PDF / كود) سيظهر هنا تلقائياً مع زر تحليل مباشر لمستكشف الأكواد.",
+                            fontSize = 11.sp,
+                            color = NasaqMuted
+                        )
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(downloads, key = { it.id }) { dl ->
+                                Surface(
+                                    color = Color(0xFF13203A),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                dl.fileName,
+                                                color = Color.White,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            val stColor = when (dl.status) {
+                                                BrowserDownloadStatus.COMPLETED -> Color(0xFF34D399)
+                                                BrowserDownloadStatus.DOWNLOADING -> NasaqGold
+                                                BrowserDownloadStatus.FAILED -> Color(0xFFF87171)
+                                            }
+                                            Text(
+                                                when (dl.status) {
+                                                    BrowserDownloadStatus.COMPLETED -> ProBrowserDownloads.formatBytes(dl.downloadedBytes)
+                                                    BrowserDownloadStatus.DOWNLOADING -> if (dl.progressPercent >= 0) "${dl.progressPercent}%" else "..."
+                                                    BrowserDownloadStatus.FAILED -> "فشل"
+                                                },
+                                                color = stColor,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        if (dl.status == BrowserDownloadStatus.DOWNLOADING) {
+                                            if (dl.progressPercent >= 0) {
+                                                LinearProgressIndicator(
+                                                    progress = { (dl.progressPercent / 100f).coerceIn(0f, 1f) },
+                                                    color = NasaqTeal,
+                                                    modifier = Modifier.fillMaxWidth().height(3.dp)
+                                                )
+                                            } else {
+                                                LinearProgressIndicator(color = NasaqTeal, modifier = Modifier.fillMaxWidth().height(3.dp))
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (dl.status == BrowserDownloadStatus.COMPLETED) {
+                                                TextButton(
+                                                    onClick = { ProBrowserDownloads.openDownloadedFile(context, dl) },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                                ) { Text("فتح", fontSize = 10.5.sp, color = Color(0xFF38BDF8)) }
+                                                if (dl.isAnalyzableCode && onOpenSourceStudy != null) {
+                                                    TextButton(
+                                                        onClick = {
+                                                            ProBrowserDownloads.resolveReadableUri(context, dl)?.let { uri ->
+                                                                ProBrowserDownloads.requestAnalyzeInSourceStudy(uri)
+                                                                showDownloadsSheet = false
+                                                                onOpenSourceStudy()
+                                                            }
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                                    ) { Text("تحليل الأكواد", fontSize = 10.5.sp, color = Color(0xFFC4B5FD), fontWeight = FontWeight.Bold) }
+                                                }
+                                            }
+                                            TextButton(
+                                                onClick = { ProBrowserDownloads.deleteItem(context, dl.id) },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                            ) { Text("حذف", fontSize = 10.5.sp, color = Color(0xFFF87171)) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2c. Quick AI Key Setup & Auto-Capture Wizard (honest alternative to prohibited CAPTCHA/auto-signup scraping)
+        AnimatedVisibility(visible = showKeyWizard) {
+            Surface(color = Color(0xFF14182D)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("معالج إضافة مفاتيح الذكاء السريع (احفظ مفتاحاً احتياطياً!)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = NasaqGold)
+                        TextButton(onClick = { showKeyWizard = false }, contentPadding = PaddingValues(0.dp)) {
+                            Text("إغلاق", fontSize = 11.sp, color = NasaqMuted)
+                        }
+                    }
+                    Text(
+                        "افتح صفحة المفاتيح الرسمية للمزود بضغطة واحدة، أنشئ/انسخ المفتاح ثم الصقه هنا لحفظه وفحصه فوراً في الخزنة (لا يمكن تجاوز CAPTCHA/2FA للتسجيل التلقائي).",
+                        fontSize = 10.sp,
+                        color = NasaqMuted,
+                        lineHeight = 14.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        listOf(
+                            "Gemini" to "https://aistudio.google.com/apikey",
+                            "Groq (مجاني سريع)" to "https://console.groq.com/keys",
+                            "OpenRouter" to "https://openrouter.ai/keys",
+                            "DeepSeek" to "https://platform.deepseek.com/api_keys",
+                            "OpenAI" to "https://platform.openai.com/api-keys"
+                        ).forEach { (name, url) ->
+                            AssistChip(
+                                onClick = {
+                                    ProBrowserManager.createTab(context, url, switchTo = true, desktopMode = true)
+                                    showKeyWizard = false
+                                    toastMsg = "تم فتح لوحة مفاتيح $name — انسخ المفتاح ثم اضغط لصق في المعالج ✓"
+                                },
+                                label = { Text(name, fontSize = 10.sp) }
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = wizardKeyInput,
+                            onValueChange = { wizardKeyInput = it },
+                            placeholder = { Text("الصق مفتاح API (AIza / AQ. / gsk_ / sk-or- / sk-...)", fontSize = 10.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            enabled = !wizardBusy && wizardKeyInput.trim().length >= 16,
+                            onClick = {
+                                val raw = wizardKeyInput.trim()
+                                wizardBusy = true
+                                wizardStatus = "جاري الحفظ وفحص الاتصال..."
+                                scope.launch {
+                                    ProSecretsVault.addOrActivateGeminiKey(context, raw)
+                                    val (ok, msg) = ProGeminiClient.verifyApiKey(context, raw, "")
+                                    wizardBusy = false
+                                    wizardStatus = msg
+                                    if (ok) wizardKeyInput = ""
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = NasaqTeal, contentColor = Color(0xFF041311))
+                        ) {
+                            Text(if (wizardBusy) "..." else "حفظ وفحص", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    wizardStatus?.let { st ->
+                        Text(st, fontSize = 10.sp, color = Color(0xFF5EEAD4))
                     }
                 }
             }
@@ -946,7 +1190,7 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
                     }
                 }
 
-                // Quick Preset Chips (only when idle & collapsed for clean UI)
+                // Quick Preset & Multi-Account Chips (only when idle & collapsed for clean UI)
                 if (!panelExpanded && agentState.status != BrowserAgentRunStatus.RUNNING) {
                     Row(
                         modifier = Modifier
@@ -963,6 +1207,12 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
                             SuggestionChip(
                                 onClick = { activeTab?.let { ProBrowserManager.navigate(it.id, url) } },
                                 label = { Text(name, fontSize = 10.5.sp) }
+                            )
+                        }
+                        linkedGoogleEmails.take(4).forEach { acc ->
+                            SuggestionChip(
+                                onClick = { copyText("إيميل Google", acc.email) },
+                                label = { Text("✉ ${acc.label.ifBlank { acc.email.substringBefore('@') }}", fontSize = 10.sp) }
                             )
                         }
                     }

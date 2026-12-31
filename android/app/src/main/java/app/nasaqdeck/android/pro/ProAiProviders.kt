@@ -41,8 +41,9 @@ data class MultiProviderCallResult(
  */
 object ProAiProviderRouter {
     private const val GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-    private const val FAST_CONNECT_TIMEOUT_MS = 7_000
-    private const val FAST_READ_TIMEOUT_MS = 14_000
+    private const val FAST_CONNECT_TIMEOUT_MS = 6_000
+    private const val FAST_READ_TIMEOUT_MS = 12_000
+    private const val HEAVY_READ_TIMEOUT_MS = 8_500
     // Track recent latency per model so the fastest healthy model always leads
     private val modelAvgLatencyMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
@@ -374,10 +375,11 @@ object ProAiProviderRouter {
                 put("generationConfig", JSONObject().put("temperature", temperature).put("maxOutputTokens", maxOutputTokens))
             }
 
+            val isHeavyModel = model.contains("hydrogen", true) || model.contains("neon", true) || model.contains("pro", true)
             val conn = (URL("$GEMINI_BASE/$model:generateContent").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = FAST_CONNECT_TIMEOUT_MS
-                readTimeout = FAST_READ_TIMEOUT_MS
+                readTimeout = if (isHeavyModel) HEAVY_READ_TIMEOUT_MS else FAST_READ_TIMEOUT_MS
                 doOutput = true
                 useCaches = false
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")

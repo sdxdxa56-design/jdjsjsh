@@ -357,6 +357,7 @@ class ProBrowserAgentService : Service() {
             var consecutiveWaitStreak = 0
             var totalWaitCount = 0
             var copilotDelegationWarned = false
+            val recentClickLabels = ArrayDeque<String>()
 
             try {
                 for (step in startStep..maxSteps) {
@@ -840,6 +841,44 @@ class ProBrowserAgentService : Service() {
                         } else if (aType !in setOf("wait_ms", "save_memory")) {
                             lastActionSig = ""
                             repeatedActionStreak = 0
+                        }
+
+                        // Hard A↔B click oscillation breaker (fixes 17x backtracks like Artifacts ↔ visibility Preview!)
+                        if (aType == "click") {
+                            val normLabel = effectiveAct.label.trim().lowercase().take(28).ifBlank { "el#${effectiveAct.elId ?: -1}" }
+                            val projectedClicks = recentClickLabels.toMutableList().apply { add(normLabel) }
+                            val tail4 = projectedClicks.takeLast(4)
+                            val isAbPingPong = tail4.size == 4 && tail4.toSet().size == 2 &&
+                                tail4[0] == tail4[2] && tail4[1] == tail4[3]
+                            val freqInLast6 = projectedClicks.takeLast(6).count { it == normLabel }
+                            if (isAbPingPong || freqInLast6 >= 4) {
+                                val oscMsg = "⛔ تم إيقاف التبديل المتكرر بين زرين (${tail4.distinct().joinToString(" ↔ ")}) لكسر حلقة التذبذب! اقرأ المحتوى الظاهر أو اختر خطوة أخرى أو تدخّل يدوياً ثم اضغط متابعة."
+                                ProContextDriftInspector.recordEvent(
+                                    applicationContext, "AB_CLICK_OSCILLATION", "ERROR", dom.url, goal, oscMsg
+                                )
+                                ProBrowserTraceRecorder.recordAction(
+                                    applicationContext, runId, step, "click", normLabel,
+                                    false, "AB_OSCILLATION_BLOCKED", "BREAKER", 0L, dom.domHash, dom.domHash,
+                                    details = tail4.joinToString("->")
+                                )
+                                logs.add(oscMsg)
+                                ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "⏸ $oscMsg", stepIndex = step))
+                                ProBrowserManager.updateAgentState {
+                                    it.copy(
+                                        status = BrowserAgentRunStatus.PAUSED_USER_HELP,
+                                        statusMessage = "توقف: تذبذب متكرر بين زرين",
+                                        pauseReason = oscMsg
+                                    )
+                                }
+                                sendCompletionAlert("⏸ أُوقف التذبذب بين زرين", oscMsg)
+                                finalStatus = "PAUSED_USER_HELP"
+                                finalSummary = oscMsg
+                                pausedForHelp = true
+                                stopNow = true
+                                break
+                            }
+                            recentClickLabels.addLast(normLabel)
+                            while (recentClickLabels.size > 6) recentClickLabels.removeFirst()
                         }
 
                         val res = ProBrowserManager.executeAction(applicationContext, effectiveAct, dom.domHash)

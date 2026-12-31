@@ -44,17 +44,20 @@ import app.nasaqdeck.android.ui.theme.*
 data class PermissionSnapshot(
     val mediaGranted: Boolean,
     val cameraGranted: Boolean,
+    val microphoneGranted: Boolean,
     val notificationsGranted: Boolean,
     val overlayGranted: Boolean,
     val autoLockGranted: Boolean,
     val exactAlarmGranted: Boolean,
-    val installPackagesGranted: Boolean
+    val installPackagesGranted: Boolean,
+    val batteryExempt: Boolean = true
 ) {
-    val totalCount: Int = 7
+    val totalCount: Int = 8
     val grantedCount: Int
         get() = listOf(
             mediaGranted,
             cameraGranted,
+            microphoneGranted,
             notificationsGranted,
             overlayGranted,
             autoLockGranted,
@@ -66,6 +69,7 @@ data class PermissionSnapshot(
     val allMandatoryGranted: Boolean
         get() = mediaGranted &&
             cameraGranted &&
+            microphoneGranted &&
             notificationsGranted &&
             overlayGranted &&
             autoLockGranted &&
@@ -73,12 +77,15 @@ data class PermissionSnapshot(
             installPackagesGranted
 
     val runtimePermissionsMissing: Boolean
-        get() = !mediaGranted || !cameraGranted || !notificationsGranted
+        get() = !mediaGranted || !cameraGranted || !microphoneGranted || !notificationsGranted
 }
 
 object PermissionsGateHelper {
     fun runtimePermissionsList(): Array<String> {
-        val list = mutableListOf(Manifest.permission.CAMERA)
+        val list = mutableListOf(
+            Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             list.add(Manifest.permission.READ_MEDIA_VIDEO)
             list.add(Manifest.permission.READ_MEDIA_IMAGES)
@@ -100,6 +107,11 @@ object PermissionsGateHelper {
         val cameraGranted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val microphoneGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
 
         val notificationsGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -132,14 +144,21 @@ object PermissionsGateHelper {
             true
         }
 
+        val batteryExempt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            pm.isIgnoringBatteryOptimizations(context.packageName)
+        } else true
+
         return PermissionSnapshot(
             mediaGranted = mediaGranted,
             cameraGranted = cameraGranted,
+            microphoneGranted = microphoneGranted,
             notificationsGranted = notificationsGranted,
             overlayGranted = overlayGranted,
             autoLockGranted = autoLockGranted,
             exactAlarmGranted = exactAlarmGranted,
-            installPackagesGranted = installPackagesGranted
+            installPackagesGranted = installPackagesGranted,
+            batteryExempt = batteryExempt
         )
     }
 
@@ -366,6 +385,37 @@ fun PermissionsGateScreen(
                         }
                     }
                 }
+            ),
+            GatePermissionCardModel(
+                id = "microphone",
+                title = "8. صلاحية الميكروفون (المذكرة الصوتية المحلية)",
+                description = "تسمح بتسجيل المذكرات الصوتية محلياً (M4A) بدون إنترنت وتحويلها لنص.",
+                icon = Icons.Default.Mic,
+                granted = snapshot.microphoneGranted,
+                actionLabel = if (snapshot.microphoneGranted) "ممنوحة ✓" else "منح صلاحية الميكروفون",
+                secondaryLabel = if (!snapshot.microphoneGranted) "إعدادات التطبيق" else null,
+                onGrant = { singleRuntimeLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                onSecondary = { LockHelper.openAppDetailsSettings(context) }
+            ),
+            GatePermissionCardModel(
+                id = "battery_opt",
+                title = "استثناء توفير البطارية (موصى به جداً)",
+                description = "يمنع Android/MIUI من إغلاق المتصفح الذكي والمنبه العائم أثناء عملهما في الخلفية.",
+                icon = Icons.Default.BatteryChargingFull,
+                granted = snapshot.batteryExempt,
+                actionLabel = if (snapshot.batteryExempt) "مستثنى ✓" else "فتح استثناء البطارية",
+                onGrant = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:${context.packageName}")
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.onFailure { LockHelper.openAppDetailsSettings(context) }
+                    }
+                }
             )
         )
     }
@@ -420,11 +470,11 @@ fun PermissionsGateScreen(
                         )
 
                         Text(
-                            text = "لضمان عمل جميع الأدوات (قفل الشاشة، مشغل الفيديو، الماسح، المنبه، المؤقت العائم، والتحديث المباشر) بشكل كامل وبدون أي أخطاء، يلزم تفعيل الصلاحيات التالية مرة واحدة عند التثبيت:",
-                            fontSize = 12.sp,
+                            text = "تُمنح صلاحيات الكاميرا والوسائط والميكروفون والإشعارات بنافذة فورية داخل التطبيق، بينما يفرض نظام أندرويد فتح شاشة الإعدادات للصلاحيات الخاصة (الظهور العائم، إمكانية الوصول، المنبه الدقيق، وتثبيت التحديثات) لحماية المستخدم.",
+                            fontSize = 11.5.sp,
                             color = NasaqMuted,
                             textAlign = TextAlign.Center,
-                            lineHeight = 18.sp
+                            lineHeight = 17.sp
                         )
 
                         Row(
@@ -471,9 +521,9 @@ fun PermissionsGateScreen(
                                 Icon(Icons.Default.DoneAll, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    "منح صلاحيات الكاميرا والوسائط والإشعارات دفعة واحدة",
+                                    "منح الكاميرا والوسائط والميكروفون والإشعارات دفعة واحدة",
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
+                                    fontSize = 11.5.sp
                                 )
                             }
                         }

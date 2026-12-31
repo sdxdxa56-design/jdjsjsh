@@ -3,4 +3,6 @@
     <cache-path name="apk_updates" path="updates/" />
     <files-path name="internal_updates" path="updates/" />
     <files-path name="private_videos" path="private_videos/" />
+    <external-files-path name="browser_downloads" path="Download/NasaqDeck/" />
+    <files-path name="internal_browser_downloads" path="NasaqDeck/" />
 </paths>

@@ -33,6 +33,8 @@ import androidx.compose.ui.unit.sp
 import app.nasaqdeck.android.pro.ProAiProviderRouter
 import app.nasaqdeck.android.pro.ProAiStorage
 import app.nasaqdeck.android.pro.ProSecretsVault
+import app.nasaqdeck.android.pro.browser.ProBrowserDownloads
+import app.nasaqdeck.android.pro.browser.ProBrowserManager
 import app.nasaqdeck.android.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -516,6 +518,25 @@ fun SourceStudyScreen(onBack: () -> Unit) {
         }
     }
 
+    // Auto-import file handed over from Browser Download Manager ("تحليل في مستكشف الأكواد")
+    LaunchedEffect(Unit) {
+        val pendingUri = ProBrowserDownloads.consumePendingSourceStudyUri() ?: return@LaunchedEffect
+        isImporting = true
+        val res = if (queryDisplayName(context, pendingUri).lowercase().endsWith(".zip")) {
+            importSourceZip(context, pendingUri)
+        } else {
+            importIndividualSourceFiles(context, listOf(pendingUri))
+        }
+        importedFiles = res.files
+        selectedFilePath = res.files.firstOrNull()?.path
+        statusMessage = "من مدير التنزيلات: ${res.statusMessage}"
+        isBinaryWarning = res.rejectedBinaryWarning
+        auditEntries = res.auditEntries
+        lastImportLabel = res.sourceLabel
+        isImporting = false
+        activeTab = if (res.rejectedBinaryWarning && res.files.isEmpty()) 3 else 0
+    }
+
     fun askAiStudy(promptToSend: String) {
         val clean = promptToSend.trim()
         if (clean.isBlank() || isAskingAi) return
@@ -741,6 +762,32 @@ fun SourceStudyScreen(onBack: () -> Unit) {
                                         "الحجم النصي الكلي: ~$totalKb KB"
                                     )
                                 )
+                                Spacer(Modifier.height(8.dp))
+                                Button(
+                                    onClick = {
+                                        val brief = buildString {
+                                            append("المصدر: ${lastImportLabel.ifBlank { "مشروع مستورد" }} | ")
+                                            append("الملفات (${importedFiles.size}): ${importedFiles.take(18).joinToString(", ") { it.path }}")
+                                            if (summary.permissions.isNotEmpty()) append(" | الصلاحيات: ${summary.permissions.take(10).joinToString(", ")}")
+                                            if (summary.dependencies.isNotEmpty()) append(" | المكتبات: ${summary.dependencies.take(8).joinToString(", ")}")
+                                        }.take(950)
+                                        val session = ProAiStorage.getOrCreateActiveSession(context)
+                                        ProAiStorage.updateSessionWorkingMemory(
+                                            context,
+                                            session.id,
+                                            mapOf("ملخص_تحليل_الأكواد" to brief)
+                                        )
+                                        ProBrowserManager.updateMemory(mapOf("ملخص_تحليل_الأكواد" to brief))
+                                        statusMessage = "تم إرسال ملخص التحليل إلى الذاكرة المشتركة للمتصفح والعائم ✓"
+                                        isBinaryWarning = false
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED), contentColor = Color.White),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.Hub, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("مشاركة التحليل مع المتصفح الذكي والمساعد العائم", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                             if (summary.permissions.isNotEmpty()) {
                                 item {

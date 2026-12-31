@@ -1,8 +1,8 @@
 {
   "forceUpdate": false,
-  "minRequiredVersionCode": 10021,
-  "latestVersionName": "1.9.8",
-  "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.8-release.apk",
+  "minRequiredVersionCode": 10022,
+  "latestVersionName": "1.9.9",
+  "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.9-release.apk",
   "apkpureStoreUrl": "https://apkpure.com/ar/p/app.nasaqdeck.android",
-  "releaseNotes": "إصدار v1.9.8 (10021): تسجيل صوتي محلي حقيقي (M4A) بدون سحابة، فاحص شامل لـ12 ميزة، فاحص الانحراف والسياق العام لجميع المواقع مع أزرار وسم الخطأ اللحظي، إصلاح حلقات wait_ms وCopilot وgsi/transform وحماية url_bar وإحداثيات tap_xy، وتسمية إصدارات GitHub ديناميكياً مع إرفاق ملف الأكواد الكامل."
+  "releaseNotes": "إصدار v1.9.9 (10022): نسخ احتياطي واستعادة مشفّرة (AES-256-GCM) إلى Google Drive تشمل المفاتيح والخزنة والإعدادات والمذكرات، مدير حسابات Google متعددة داخل التطبيق، مدير تنزيلات شامل للمتصفح مع جسر فوري لتحليل الأكواد، معالج إعداد مفاتيح الذكاء الاصطناعي، إيقاف حلقة التذبذب A↔B وتثبيت قاعدة قراءة النص الفعلي بدلاً من العنوان القديم، وتصدير ملف Pro-only منفصل."
 }

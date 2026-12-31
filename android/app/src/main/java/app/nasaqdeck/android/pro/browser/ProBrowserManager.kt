@@ -217,6 +217,7 @@ object ProBrowserManager {
     fun ensureInitialized(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        ProBrowserDownloads.ensureLoaded(ctx)
         reloadFromSharedSession(ctx)
         if (tabsMap.isEmpty()) {
             val savedUrls = loadSavedTabUrls(ctx)
@@ -574,6 +575,19 @@ object ProBrowserManager {
         }
 
         wv.addJavascriptInterface(VaultBridge(ctx), "NasaqVaultBridge")
+
+        wv.setDownloadListener { dlUrl, userAgent, contentDisposition, mimetype, contentLength ->
+            ProBrowserDownloads.enqueueDownload(
+                context = ctx,
+                rawUrl = dlUrl,
+                userAgent = userAgent,
+                contentDisposition = contentDisposition,
+                mimeType = mimetype,
+                contentLength = contentLength
+            ) { msg ->
+                appendChat(BrowserChatEntry(role = "system", text = msg))
+            }
+        }
 
         wv.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -1448,6 +1462,31 @@ object ProBrowserManager {
                     reasonCode = if (saved != null) "OK" else "SECRET_SAVE_FAILED",
                     method = "SAVE_SECRET",
                     isSecret = true
+                )
+            }
+
+            "handoff_to_floating" -> {
+                val taskNote = action.text?.trim().orEmpty().ifBlank { action.label }
+                if (taskNote.isNotBlank()) {
+                    updateMemory(mapOf("مهمة_العائم_المسندة" to taskNote))
+                }
+                val launched = runCatching {
+                    val intent = android.content.Intent(
+                        context,
+                        app.nasaqdeck.android.pro.FloatingAiAssistantService::class.java
+                    ).apply {
+                        putExtra(app.nasaqdeck.android.pro.FloatingAiAssistantService.EXTRA_START_EXPANDED, true)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
+                    else context.startService(intent)
+                    true
+                }.getOrDefault(false)
+                BrowserActionExecResult(
+                    ok = launched,
+                    reasonCode = if (launched) "OK" else "HANDOFF_FAILED",
+                    method = "HANDOFF_FLOATING",
+                    afterValue = taskNote.take(80),
+                    durationMs = System.currentTimeMillis() - t0
                 )
             }
 

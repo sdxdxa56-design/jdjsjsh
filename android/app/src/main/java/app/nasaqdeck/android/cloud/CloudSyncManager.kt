@@ -3,10 +3,15 @@ package app.nasaqdeck.android.cloud
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.util.Base64
 import app.nasaqdeck.android.data.DailyTaskItem
 import app.nasaqdeck.android.data.NasaqStorage
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+import app.nasaqdeck.android.pro.GeminiApiKeySlot
 import app.nasaqdeck.android.pro.ProAiStorage
+import app.nasaqdeck.android.pro.ProContextDriftInspector
+import app.nasaqdeck.android.pro.ProSecretsVault
+import app.nasaqdeck.android.pro.SecretEntry
 import app.nasaqdeck.android.pro.browser.ProBrowserManager
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.UserRecoverableAuthException
@@ -18,7 +23,14 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import java.io.File
 import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -33,13 +45,23 @@ import kotlin.coroutines.resume
 data class CloudSyncStatus(
     val ok: Boolean,
     val message: String,
-    val recoveryIntent: Intent? = null
+    val recoveryIntent: Intent? = null,
+    val needsPassphrase: Boolean = false
+)
+
+data class LinkedGoogleAccountItem(
+    val email: String,
+    val label: String = "",
+    val isDefault: Boolean = false,
+    val addedAt: Long = System.currentTimeMillis()
 )
 
 /**
  * Email sign-in via Firebase Authentication (identity ONLY — zero Firestore/storage bills!)
- * + Per-user encrypted/private backup & restore inside the user's OWN Google Drive appDataFolder.
- * Note: Raw API keys and third-party website cookies are NOT uploaded to cloud storage.
+ * + Per-user private backup & restore inside the user's OWN Google Drive appDataFolder.
+ * Supports backing up API keys, saved accounts/secrets, AI preferences, sessions, tasks,
+ * browser tabs, voice memos metadata, and multi-Google account emails — with optional
+ * AES-256-GCM passphrase encryption. Third-party WebView cookies are NOT synced for OS security.
  */
 object CloudSyncManager {
     const val DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata"
@@ -47,8 +69,162 @@ object CloudSyncManager {
     private const val PREF_CLOUD = "nasaq_cloud_sync_prefs_v1"
     private const val KEY_LAST_SYNC = "last_sync_ts"
     private const val KEY_LAST_GOOGLE_EMAIL = "last_google_email"
+    private const val KEY_INCLUDE_SECRETS = "include_secrets_in_backup"
+    private const val KEY_LINKED_ACCOUNTS = "linked_google_emails_v1"
+    private const val KEY_AUTO_RESTORED_EMAIL = "auto_restored_once_email"
+    private const val PBKDF2_ITERATIONS = 65_536
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREF_CLOUD, Context.MODE_PRIVATE)
+
+    fun isIncludeSecretsEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_INCLUDE_SECRETS, true)
+
+    fun setIncludeSecretsEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_INCLUDE_SECRETS, enabled).apply()
+    }
+
+    fun hasAutoRestoredFor(context: Context, email: String): Boolean =
+        email.isNotBlank() && prefs(context).getString(KEY_AUTO_RESTORED_EMAIL, null).equals(email, ignoreCase = true)
+
+    fun markAutoRestoredFor(context: Context, email: String) {
+        if (email.isNotBlank()) prefs(context).edit().putString(KEY_AUTO_RESTORED_EMAIL, email).apply()
+    }
+
+    // ---------- Multi-Account Google Manager (Saved Email List for 1-Tap Quick-Fill) ----------
+
+    @Synchronized
+    fun loadLinkedGoogleAccounts(context: Context): List<LinkedGoogleAccountItem> {
+        val raw = prefs(context).getString(KEY_LINKED_ACCOUNTS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val email = o.optString("email", "").trim()
+                if (email.isBlank()) return@mapNotNull null
+                LinkedGoogleAccountItem(
+                    email = email,
+                    label = o.optString("label", "").trim(),
+                    isDefault = o.optBoolean("isDefault", false),
+                    addedAt = o.optLong("addedAt", System.currentTimeMillis())
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    @Synchronized
+    fun saveLinkedGoogleAccounts(context: Context, list: List<LinkedGoogleAccountItem>) {
+        val arr = JSONArray()
+        list.distinctBy { it.email.lowercase() }.take(25).forEach { acc ->
+            arr.put(
+                JSONObject().apply {
+                    put("email", acc.email.trim())
+                    put("label", acc.label.trim())
+                    put("isDefault", acc.isDefault)
+                    put("addedAt", acc.addedAt)
+                }
+            )
+        }
+        prefs(context).edit().putString(KEY_LINKED_ACCOUNTS, arr.toString()).apply()
+    }
+
+    @Synchronized
+    fun addOrUpdateLinkedGoogleAccount(
+        context: Context,
+        email: String,
+        label: String = "",
+        makeDefault: Boolean = false
+    ): List<LinkedGoogleAccountItem> {
+        val clean = email.trim()
+        if (!clean.contains("@")) return loadLinkedGoogleAccounts(context)
+        val current = loadLinkedGoogleAccounts(context).toMutableList()
+        val idx = current.indexOfFirst { it.email.equals(clean, ignoreCase = true) }
+        val shouldDefault = makeDefault || current.isEmpty()
+        val mapped = if (shouldDefault) current.map { it.copy(isDefault = false) }.toMutableList() else current
+        val item = LinkedGoogleAccountItem(
+            email = clean,
+            label = label.trim().ifBlank { clean.substringBefore('@') },
+            isDefault = shouldDefault || (idx >= 0 && current[idx].isDefault),
+            addedAt = System.currentTimeMillis()
+        )
+        if (idx >= 0) mapped[idx] = item else mapped.add(0, item)
+        saveLinkedGoogleAccounts(context, mapped)
+        return mapped
+    }
+
+    @Synchronized
+    fun setDefaultLinkedGoogleAccount(context: Context, email: String): List<LinkedGoogleAccountItem> {
+        val next = loadLinkedGoogleAccounts(context).map {
+            it.copy(isDefault = it.email.equals(email, ignoreCase = true))
+        }
+        saveLinkedGoogleAccounts(context, next)
+        return next
+    }
+
+    @Synchronized
+    fun removeLinkedGoogleAccount(context: Context, email: String): List<LinkedGoogleAccountItem> {
+        val remaining = loadLinkedGoogleAccounts(context)
+            .filterNot { it.email.equals(email, ignoreCase = true) }
+            .toMutableList()
+        if (remaining.isNotEmpty() && remaining.none { it.isDefault }) {
+            remaining[0] = remaining[0].copy(isDefault = true)
+        }
+        saveLinkedGoogleAccounts(context, remaining)
+        return remaining
+    }
+
+    // ---------- Optional Passphrase Encryption (AES-256-GCM + PBKDF2) ----------
+
+    private fun defaultKdfAlgorithm(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) "PBKDF2WithHmacSHA256" else "PBKDF2WithHmacSHA1"
+
+    private fun deriveAesKey(
+        passphrase: String,
+        salt: ByteArray,
+        algorithm: String = defaultKdfAlgorithm(),
+        iterations: Int = PBKDF2_ITERATIONS
+    ): SecretKeySpec {
+        val safeIter = iterations.coerceIn(10_000, 300_000)
+        val factory = SecretKeyFactory.getInstance(algorithm)
+        val spec = PBEKeySpec(passphrase.toCharArray(), salt, safeIter, 256)
+        val keyBytes = factory.generateSecret(spec).encoded
+        spec.clearPassword()
+        return SecretKeySpec(keyBytes, "AES")
+    }
+
+    private fun wrapWithPassphrase(plainJson: String, passphrase: String): JSONObject {
+        val rng = SecureRandom()
+        val salt = ByteArray(16).also { rng.nextBytes(it) }
+        val iv = ByteArray(12).also { rng.nextBytes(it) }
+        val kdf = defaultKdfAlgorithm()
+        val key = deriveAesKey(passphrase, salt, kdf, PBKDF2_ITERATIONS)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        val cipherBytes = cipher.doFinal(plainJson.toByteArray(Charsets.UTF_8))
+        return JSONObject().apply {
+            put("encrypted", true)
+            put("kdf", kdf)
+            put("iter", PBKDF2_ITERATIONS)
+            put("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
+            put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
+            put("data", Base64.encodeToString(cipherBytes, Base64.NO_WRAP))
+            put("exportedAt", System.currentTimeMillis())
+        }
+    }
+
+    private fun unwrapWithPassphrase(envelope: JSONObject, passphrase: String): JSONObject? {
+        return runCatching {
+            val salt = Base64.decode(envelope.getString("salt"), Base64.NO_WRAP)
+            val iv = Base64.decode(envelope.getString("iv"), Base64.NO_WRAP)
+            val data = Base64.decode(envelope.getString("data"), Base64.NO_WRAP)
+            val kdf = envelope.optString("kdf", defaultKdfAlgorithm()).ifBlank { defaultKdfAlgorithm() }
+            val iter = envelope.optInt("iter", PBKDF2_ITERATIONS)
+            val key = deriveAesKey(passphrase, salt, kdf, iter)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            val plain = String(cipher.doFinal(data), Charsets.UTF_8)
+            JSONObject(plain)
+        }.getOrNull()
+    }
 
     fun isFirebaseAuthSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
 
@@ -216,11 +392,10 @@ object CloudSyncManager {
         prefs(context).edit().remove(KEY_LAST_GOOGLE_EMAIL).apply()
     }
 
-    private fun buildUserBackupPayload(context: Context): JSONObject {
-        val sessionsRaw = context.getSharedPreferences("nasaq_pro_ai_prefs_v1", Context.MODE_PRIVATE)
-            .getString("ai_chat_sessions_json", "[]") ?: "[]"
-        val activeSessionId = context.getSharedPreferences("nasaq_pro_ai_prefs_v1", Context.MODE_PRIVATE)
-            .getString("active_session_id", "") ?: ""
+    private fun buildUserBackupPayload(context: Context, includeSecrets: Boolean): JSONObject {
+        val aiPrefs = context.getSharedPreferences("nasaq_pro_ai_prefs_v1", Context.MODE_PRIVATE)
+        val sessionsRaw = aiPrefs.getString("ai_chat_sessions_json", "[]") ?: "[]"
+        val activeSessionId = aiPrefs.getString("active_session_id", "") ?: ""
 
         val tasksArr = JSONArray()
         NasaqStorage.loadTasks(context).forEach { t ->
@@ -251,29 +426,111 @@ object CloudSyncManager {
             }
         }
 
+        val linkedArr = JSONArray()
+        loadLinkedGoogleAccounts(context).forEach { acc ->
+            linkedArr.put(
+                JSONObject().apply {
+                    put("email", acc.email)
+                    put("label", acc.label)
+                    put("isDefault", acc.isDefault)
+                    put("addedAt", acc.addedAt)
+                }
+            )
+        }
+
+        val voiceMemosRaw = runCatching {
+            val f = File(context.filesDir, "voice_memos_local_v1.json")
+            if (f.exists()) f.readText(Charsets.UTF_8) else "[]"
+        }.getOrDefault("[]")
+
+        val aiSettingsObj = JSONObject().apply {
+            put("selectedModel", ProAiStorage.getSelectedModel(context))
+            put("includeScreenshot", ProAiStorage.isIncludeScreenshot(context))
+            put("autoCaptureSecrets", ProSecretsVault.isAutoCaptureEnabled(context))
+            put("linkedRepo", ProContextDriftInspector.getLinkedRepo(context).orEmpty())
+            put("defaultIdentityId", ProBrowserManager.getDefaultIdentityId(context).orEmpty())
+        }
+
+        val secretsArr = JSONArray()
+        val apiKeysArr = JSONArray()
+        var activeKeyId = ""
+        if (includeSecrets) {
+            ProSecretsVault.loadSecrets(context).forEach { s ->
+                secretsArr.put(
+                    JSONObject().apply {
+                        put("id", s.id)
+                        put("title", s.title)
+                        put("category", s.category)
+                        put("siteOrPackage", s.siteOrPackage)
+                        put("url", s.url)
+                        put("email", s.email)
+                        put("username", s.username)
+                        put("password", s.password)
+                        put("apiTokenOrKey", s.apiTokenOrKey)
+                        put("notes", s.notes)
+                        put("autoCaptured", s.autoCaptured)
+                        put("createdAt", s.createdAt)
+                        put("updatedAt", s.updatedAt)
+                    }
+                )
+            }
+            activeKeyId = ProSecretsVault.getActiveGeminiKeySlot(context)?.id.orEmpty()
+            ProSecretsVault.loadGeminiKeys(context).forEach { k ->
+                apiKeysArr.put(
+                    JSONObject().apply {
+                        put("id", k.id)
+                        put("label", k.label)
+                        put("apiKey", k.apiKey)
+                        put("provider", k.provider)
+                        put("baseUrl", k.baseUrl)
+                        put("customModel", k.customModel)
+                    }
+                )
+            }
+        }
+
         return JSONObject().apply {
-            put("schemaVersion", 1)
+            put("schemaVersion", 2)
+            put("includesSecrets", includeSecrets)
             put("exportedAt", System.currentTimeMillis())
             put("email", currentFirebaseUser(context)?.email ?: currentGoogleAccount(context)?.email.orEmpty())
             put("aiSessions", runCatching { JSONArray(sessionsRaw) }.getOrElse { JSONArray() })
             put("activeSessionId", activeSessionId)
+            put("aiSettings", aiSettingsObj)
             put("tasks", tasksArr)
             put("quickReplies", repliesArr)
             put("browserTabs", tabsArr)
+            put("linkedGoogleAccounts", linkedArr)
+            put("voiceMemosMeta", runCatching { JSONArray(voiceMemosRaw) }.getOrElse { JSONArray() })
+            if (includeSecrets) {
+                put("secretsVault", secretsArr)
+                put("apiKeySlots", apiKeysArr)
+                put("activeApiKeyId", activeKeyId)
+            }
         }
     }
 
-    private fun applyUserBackupPayload(context: Context, payload: JSONObject) {
+    private fun applyUserBackupPayload(context: Context, payload: JSONObject): String {
+        val restoredParts = mutableListOf<String>()
+
         val sessionsArr = payload.optJSONArray("aiSessions")
-        if (sessionsArr != null) {
+        if (sessionsArr != null && sessionsArr.length() > 0) {
             context.getSharedPreferences("nasaq_pro_ai_prefs_v1", Context.MODE_PRIVATE)
                 .edit()
                 .putString("ai_chat_sessions_json", sessionsArr.toString())
                 .apply()
+            restoredParts.add("المحادثات (${sessionsArr.length()})")
         }
         val activeSid = payload.optString("activeSessionId", "")
         if (activeSid.isNotBlank()) {
             ProAiStorage.setActiveSessionId(context, activeSid)
+        }
+
+        payload.optJSONObject("aiSettings")?.let { st ->
+            st.optString("selectedModel").takeIf { it.isNotBlank() }?.let { ProAiStorage.saveSelectedModel(context, it) }
+            if (st.has("includeScreenshot")) ProAiStorage.setIncludeScreenshot(context, st.optBoolean("includeScreenshot", true))
+            if (st.has("autoCaptureSecrets")) ProSecretsVault.setAutoCaptureEnabled(context, st.optBoolean("autoCaptureSecrets", true))
+            st.optString("defaultIdentityId").takeIf { it.isNotBlank() }?.let { ProBrowserManager.setDefaultIdentityId(context, it) }
         }
 
         val tasksArr = payload.optJSONArray("tasks")
@@ -291,13 +548,93 @@ object CloudSyncManager {
                     )
                 )
             }
-            if (restoredTasks.isNotEmpty()) NasaqStorage.saveTasks(context, restoredTasks)
+            if (restoredTasks.isNotEmpty()) {
+                NasaqStorage.saveTasks(context, restoredTasks)
+                restoredParts.add("المهام (${restoredTasks.size})")
+            }
         }
 
         val repliesArr = payload.optJSONArray("quickReplies")
         if (repliesArr != null && repliesArr.length() > 0) {
             val list = (0 until repliesArr.length()).mapNotNull { repliesArr.optString(it).takeIf(String::isNotBlank) }
             if (list.isNotEmpty()) NasaqStorage.saveQuickReplies(context, list)
+        }
+
+        val linkedArr = payload.optJSONArray("linkedGoogleAccounts")
+        if (linkedArr != null && linkedArr.length() > 0) {
+            val restoredAccs = (0 until linkedArr.length()).mapNotNull { i ->
+                val o = linkedArr.optJSONObject(i) ?: return@mapNotNull null
+                val email = o.optString("email", "").trim()
+                if (email.isBlank()) return@mapNotNull null
+                LinkedGoogleAccountItem(
+                    email = email,
+                    label = o.optString("label", "").trim(),
+                    isDefault = o.optBoolean("isDefault", false),
+                    addedAt = o.optLong("addedAt", System.currentTimeMillis())
+                )
+            }
+            if (restoredAccs.isNotEmpty()) {
+                saveLinkedGoogleAccounts(context, restoredAccs)
+                restoredParts.add("الحسابات (${restoredAccs.size})")
+            }
+        }
+
+        val voiceArr = payload.optJSONArray("voiceMemosMeta")
+        if (voiceArr != null && voiceArr.length() > 0) {
+            runCatching {
+                val f = File(context.filesDir, "voice_memos_local_v1.json")
+                f.writeText(voiceArr.toString(), Charsets.UTF_8)
+                restoredParts.add("المذكرات (${voiceArr.length()})")
+            }
+        }
+
+        // Restore API keys & Secrets Vault (if included in backup)
+        val keysArr = payload.optJSONArray("apiKeySlots")
+        if (keysArr != null && keysArr.length() > 0) {
+            val restoredSlots = (0 until keysArr.length()).mapNotNull { i ->
+                val o = keysArr.optJSONObject(i) ?: return@mapNotNull null
+                val apiKey = o.optString("apiKey", "").trim()
+                if (apiKey.isBlank()) return@mapNotNull null
+                GeminiApiKeySlot(
+                    id = o.optString("id", java.util.UUID.randomUUID().toString()),
+                    label = o.optString("label", "مفتاح ${i + 1}"),
+                    apiKey = apiKey,
+                    provider = o.optString("provider", GeminiApiKeySlot.detectProviderFromKey(apiKey)),
+                    baseUrl = o.optString("baseUrl", ""),
+                    customModel = o.optString("customModel", "")
+                )
+            }
+            if (restoredSlots.isNotEmpty()) {
+                val activeKeyId = payload.optString("activeApiKeyId", "").takeIf { it.isNotBlank() }
+                ProSecretsVault.saveGeminiKeys(context, restoredSlots, activeKeyId)
+                restoredParts.add("مفاتيح AI (${restoredSlots.size})")
+            }
+        }
+
+        val secretsArr = payload.optJSONArray("secretsVault")
+        if (secretsArr != null && secretsArr.length() > 0) {
+            val restoredSecrets = (0 until secretsArr.length()).mapNotNull { i ->
+                val o = secretsArr.optJSONObject(i) ?: return@mapNotNull null
+                SecretEntry(
+                    id = o.optString("id", java.util.UUID.randomUUID().toString()),
+                    title = o.optString("title", "حساب محفوظ"),
+                    category = o.optString("category", SecretEntry.CATEGORY_ACCOUNT),
+                    siteOrPackage = o.optString("siteOrPackage", ""),
+                    url = o.optString("url", ""),
+                    email = o.optString("email", ""),
+                    username = o.optString("username", ""),
+                    password = o.optString("password", ""),
+                    apiTokenOrKey = o.optString("apiTokenOrKey", ""),
+                    notes = o.optString("notes", ""),
+                    autoCaptured = o.optBoolean("autoCaptured", false),
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                    updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                )
+            }
+            if (restoredSecrets.isNotEmpty()) {
+                ProSecretsVault.saveSecrets(context, restoredSecrets)
+                restoredParts.add("الخزنة (${restoredSecrets.size})")
+            }
         }
 
         val tabsArr = payload.optJSONArray("browserTabs")
@@ -307,25 +644,49 @@ object CloudSyncManager {
                 val o = tabsArr.optJSONObject(i) ?: return@mapNotNull null
                 o.optString("url").takeIf { it.startsWith("http") }
             }
-            ProBrowserManager.restoreTabsFromBackup(context, urls)
+            if (urls.isNotEmpty()) {
+                ProBrowserManager.restoreTabsFromBackup(context, urls)
+                restoredParts.add("التبويبات (${urls.size})")
+            }
         }
         ProBrowserManager.reloadFromSharedSession(context)
+        return if (restoredParts.isEmpty()) "تمت الاستعادة بنجاح." else "تمت استعادة: ${restoredParts.joinToString(" • ")} ✓"
     }
 
-    suspend fun backupToGoogleDrive(context: Context): CloudSyncStatus = withContext(Dispatchers.IO) {
+    suspend fun backupToGoogleDrive(
+        context: Context,
+        includeSecrets: Boolean = isIncludeSecretsEnabled(context),
+        passphrase: String = ""
+    ): CloudSyncStatus = withContext(Dispatchers.IO) {
         val account = currentGoogleAccount(context)?.account
             ?: return@withContext CloudSyncStatus(false, "اربط حساب Google أولاً لحفظ النسخة داخل مساحة Drive الخاصة بك.")
         try {
             val token = GoogleAuthUtil.getToken(context, account, "oauth2:$DRIVE_APPDATA_SCOPE")
-            val jsonBytes = buildUserBackupPayload(context).toString().toByteArray(Charsets.UTF_8)
+            val rawPayload = buildUserBackupPayload(context, includeSecrets).toString()
+            val cleanPass = passphrase.trim()
+            val finalObj = if (cleanPass.isNotEmpty()) {
+                wrapWithPassphrase(rawPayload, cleanPass)
+            } else {
+                JSONObject(rawPayload)
+            }
+            val jsonBytes = finalObj.toString().toByteArray(Charsets.UTF_8)
             val existingId = findBackupFileId(token)
+            val encTag = if (cleanPass.isNotEmpty()) " (مشفّرة AES-256-GCM)" else ""
+            val secTag = if (includeSecrets) " — تشمل المفاتيح والخزنة" else " — بدون مفاتيح"
 
-            val conn = if (existingId != null) {
-                (URL("https://www.googleapis.com/upload/drive/v3/files/$existingId?uploadType=media").openConnection() as HttpURLConnection).apply {
+            if (existingId != null) {
+                val conn = (URL("https://www.googleapis.com/upload/drive/v3/files/$existingId?uploadType=media").openConnection() as HttpURLConnection).apply {
                     requestMethod = "PATCH"
                     setRequestProperty("Authorization", "Bearer $token")
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     doOutput = true
+                }
+                conn.outputStream.use { it.write(jsonBytes) }
+                val code = conn.responseCode
+                val resp = readText(conn)
+                conn.disconnect()
+                if (code !in 200..299) {
+                    return@withContext CloudSyncStatus(false, "فشل تحديث النسخة ($code): ${resp.take(120)}")
                 }
             } else {
                 val boundary = "----NasaqDriveSync${System.currentTimeMillis()}"
@@ -353,27 +714,14 @@ object CloudSyncManager {
                 if (code !in 200..299) {
                     return@withContext CloudSyncStatus(false, "فشل حفظ النسخة على Google Drive ($code): ${resp.take(120)}")
                 }
-                prefs(context).edit()
-                    .putLong(KEY_LAST_SYNC, System.currentTimeMillis())
-                    .putString(KEY_LAST_GOOGLE_EMAIL, account.name)
-                    .apply()
-                TempDiagnosticsInspector.log("CLOUD_SYNC", "Drive appDataFolder backup created (${jsonBytes.size}B)")
-                return@withContext CloudSyncStatus(true, "تم حفظ بياناتك بنجاح داخل مساحة Google Drive الخاصة بك ✓")
             }
 
-            conn.outputStream.use { it.write(jsonBytes) }
-            val code = conn.responseCode
-            val resp = readText(conn)
-            conn.disconnect()
-            if (code !in 200..299) {
-                return@withContext CloudSyncStatus(false, "فشل تحديث النسخة ($code): ${resp.take(120)}")
-            }
             prefs(context).edit()
                 .putLong(KEY_LAST_SYNC, System.currentTimeMillis())
                 .putString(KEY_LAST_GOOGLE_EMAIL, account.name)
                 .apply()
-            TempDiagnosticsInspector.log("CLOUD_SYNC", "Drive appDataFolder backup updated (${jsonBytes.size}B)")
-            CloudSyncStatus(true, "تم تحديث النسخة الاحتياطية في Google Drive بنجاح ✓")
+            TempDiagnosticsInspector.log("CLOUD_SYNC", "Drive backup ok (${jsonBytes.size}B, secrets=$includeSecrets, enc=${cleanPass.isNotEmpty()})")
+            CloudSyncStatus(true, "تم حفظ نسختك الخاصة في Google Drive$encTag$secTag ✓")
         } catch (rec: UserRecoverableAuthException) {
             CloudSyncStatus(false, "يتطلب موافقتك للوصول لمجلد التطبيق الخاص في Google Drive.", rec.intent)
         } catch (err: Exception) {
@@ -382,7 +730,10 @@ object CloudSyncManager {
         }
     }
 
-    suspend fun restoreFromGoogleDrive(context: Context): CloudSyncStatus = withContext(Dispatchers.IO) {
+    suspend fun restoreFromGoogleDrive(
+        context: Context,
+        passphrase: String = ""
+    ): CloudSyncStatus = withContext(Dispatchers.IO) {
         val account = currentGoogleAccount(context)?.account
             ?: return@withContext CloudSyncStatus(false, "اربط حساب Google أولاً لاستعادة بياناتك.")
         try {
@@ -401,12 +752,32 @@ object CloudSyncManager {
             if (code !in 200..299) {
                 return@withContext CloudSyncStatus(false, "تعذر تنزيل النسخة ($code): ${text.take(120)}")
             }
-            val payload = JSONObject(text)
-            withContext(Dispatchers.Main) {
+            val rawObj = JSONObject(text)
+            val payload = if (rawObj.optBoolean("encrypted", false)) {
+                val cleanPass = passphrase.trim()
+                if (cleanPass.isEmpty()) {
+                    return@withContext CloudSyncStatus(
+                        ok = false,
+                        message = "هذه النسخة مشفّرة بكلمة مرور — أدخل كلمة المرور في خانة التشفير ثم اضغط «استعادة».",
+                        needsPassphrase = true
+                    )
+                }
+                unwrapWithPassphrase(rawObj, cleanPass)
+                    ?: return@withContext CloudSyncStatus(
+                        ok = false,
+                        message = "كلمة مرور فك التشفير غير صحيحة — حاول مرة أخرى.",
+                        needsPassphrase = true
+                    )
+            } else {
+                rawObj
+            }
+            val summary = withContext(Dispatchers.Main) {
                 applyUserBackupPayload(context, payload)
             }
             prefs(context).edit().putLong(KEY_LAST_SYNC, System.currentTimeMillis()).apply()
-            CloudSyncStatus(true, "تمت استعادة المحادثات والمهام والتبويبات والذاكرة المشتركة من Google Drive بنجاح ✓")
+            account.name?.let { markAutoRestoredFor(context, it) }
+            TempDiagnosticsInspector.log("CLOUD_SYNC", "Drive restore ok: $summary")
+            CloudSyncStatus(true, summary)
         } catch (rec: UserRecoverableAuthException) {
             CloudSyncStatus(false, "يتطلب موافقتك للوصول لمجلد التطبيق الخاص في Google Drive.", rec.intent)
         } catch (err: Exception) {

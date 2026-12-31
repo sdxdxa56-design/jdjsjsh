@@ -40,6 +40,11 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
     var fbUser by remember { mutableStateOf(CloudSyncManager.currentFirebaseUser(context)) }
     var googleAcc by remember { mutableStateOf(CloudSyncManager.currentGoogleAccount(context)) }
     var lastSyncMs by remember { mutableLongStateOf(CloudSyncManager.getLastSyncTimestamp(context)) }
+    var includeSecrets by remember { mutableStateOf(CloudSyncManager.isIncludeSecretsEnabled(context)) }
+    var backupPassphrase by remember { mutableStateOf("") }
+    var showBackupPass by remember { mutableStateOf(false) }
+    var linkedAccounts by remember { mutableStateOf(CloudSyncManager.loadLinkedGoogleAccounts(context)) }
+    var newLinkedEmail by remember { mutableStateOf("") }
 
     var emailInput by remember { mutableStateOf("") }
     var passwordInput by remember { mutableStateOf("") }
@@ -56,11 +61,24 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
             val silentAcc = CloudSyncManager.trySilentGoogleSignIn(context)
             if (silentAcc != null) {
                 googleAcc = silentAcc
+                silentAcc.email?.let { em ->
+                    linkedAccounts = CloudSyncManager.addOrUpdateLinkedGoogleAccount(context, em)
+                }
                 if (fbUser == null) {
                     val linked = CloudSyncManager.linkGoogleAccountToFirebase(context, silentAcc)
                     fbUser = CloudSyncManager.currentFirebaseUser(context)
                     statusText = linked.message
                 }
+            }
+        }
+        // Automatically attempt restore once after reinstall when Google account is connected
+        val signedEmail = googleAcc?.email.orEmpty()
+        if (signedEmail.isNotBlank() && !CloudSyncManager.hasAutoRestoredFor(context, signedEmail)) {
+            val autoRes = CloudSyncManager.restoreFromGoogleDrive(context, backupPassphrase)
+            if (autoRes.ok || autoRes.needsPassphrase) {
+                statusText = autoRes.message
+                lastSyncMs = CloudSyncManager.getLastSyncTimestamp(context)
+                linkedAccounts = CloudSyncManager.loadLinkedGoogleAccounts(context)
             }
         }
     }
@@ -78,12 +96,25 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
         runCatching { task.getResult(ApiException::class.java) }
             .onSuccess { acc ->
                 googleAcc = acc
+                acc.email?.let { em ->
+                    linkedAccounts = CloudSyncManager.addOrUpdateLinkedGoogleAccount(context, em)
+                }
                 working = true
                 scope.launch {
                     val linked = CloudSyncManager.linkGoogleAccountToFirebase(context, acc)
                     fbUser = CloudSyncManager.currentFirebaseUser(context)
+                    val autoMsg = acc.email?.let { em ->
+                        if (!CloudSyncManager.hasAutoRestoredFor(context, em)) {
+                            val r = CloudSyncManager.restoreFromGoogleDrive(context, backupPassphrase)
+                            if (r.ok || r.needsPassphrase) {
+                                lastSyncMs = CloudSyncManager.getLastSyncTimestamp(context)
+                                linkedAccounts = CloudSyncManager.loadLinkedGoogleAccounts(context)
+                                "\n${r.message}"
+                            } else ""
+                        } else ""
+                    }.orEmpty()
                     working = false
-                    statusText = linked.message
+                    statusText = linked.message + autoMsg
                 }
             }
             .onFailure { err ->
@@ -295,7 +326,90 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
             }
         }
 
-        // Card 2: Google Drive appDataFolder Sync
+        // Card 1b: Multi-Account Google Manager (Saved Email List for 1-Tap Quick-Fill in Browser)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF111C31)),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(18.dp))
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.SwitchAccount, null, tint = Color(0xFF38BDF8))
+                        Spacer(Modifier.width(8.dp))
+                        Text("إدارة حسابات Google المتعددة (${linkedAccounts.size})", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color.White)
+                    }
+                    Text(
+                        "أضف عدة إيميلات Google لاستخدامها بسرعة بضغطة واحدة داخل المتصفح الذكي ونسخها احتياطياً مع حسابك. ملاحظة أمنية: تمنع Google تجاوز التحقق داخل WebView المدمج، لذا عند ظهور حظر تسجيل دخول Google نفتح لك Chrome الرسمي مباشرة.",
+                        fontSize = 11.sp,
+                        color = NasaqMuted,
+                        lineHeight = 16.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = newLinkedEmail,
+                            onValueChange = { newLinkedEmail = it },
+                            placeholder = { Text("name@gmail.com", fontSize = 11.5.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            enabled = newLinkedEmail.contains("@"),
+                            onClick = {
+                                linkedAccounts = CloudSyncManager.addOrUpdateLinkedGoogleAccount(context, newLinkedEmail)
+                                newLinkedEmail = ""
+                                statusText = "تمت إضافة الحساب لقائمة التعبئة السريعة ✓"
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
+                        ) {
+                            Text("إضافة", fontSize = 11.5.sp)
+                        }
+                    }
+                    linkedAccounts.forEach { acc ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    1.dp,
+                                    if (acc.isDefault) NasaqTeal else Color(0xFF1E293B),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    acc.email,
+                                    fontSize = 12.sp,
+                                    color = if (acc.isDefault) NasaqTeal else Color.White,
+                                    fontWeight = if (acc.isDefault) FontWeight.Bold else FontWeight.Normal
+                                )
+                                if (acc.isDefault) Text("الحساب الافتراضي", fontSize = 10.sp, color = Color(0xFF34D399))
+                            }
+                            Row {
+                                if (!acc.isDefault) {
+                                    TextButton(
+                                        onClick = { linkedAccounts = CloudSyncManager.setDefaultLinkedGoogleAccount(context, acc.email) },
+                                        contentPadding = PaddingValues(horizontal = 6.dp)
+                                    ) { Text("افتراضي", fontSize = 10.5.sp, color = NasaqGold) }
+                                }
+                                IconButton(
+                                    onClick = { linkedAccounts = CloudSyncManager.removeLinkedGoogleAccount(context, acc.email) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, null, tint = Color(0xFFF87171), modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Card 2: Google Drive appDataFolder Full Sync
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = NasaqSurface),
@@ -309,16 +423,49 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
                         Text("مساحة Google Drive الخاصة (appDataFolder)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     }
                     Text(
-                        "تُحفظ محادثات الذكاء الموحدة، الذاكرة المشتركة، التبويبات المحفوظة، والمنبهات داخل مساحة Drive الخاصة بكل مستخدم (بدون استهلاك أي تخزين من السيرفر).",
+                        "تُحفظ محادثات الذكاء، الذاكرة المشتركة، التبويبات، المهام، إعدادات النموذج، المذكرات النصية، قائمة حسابات Google، ومفاتيح API والخزنة (حسب اختيارك) داخل مساحة Drive الخاصة بك وحدك.",
                         color = NasaqMuted,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "تضمين مفاتيح API وكلمات السر المحفوظة",
+                            fontSize = 12.sp,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = includeSecrets,
+                            onCheckedChange = {
+                                includeSecrets = it
+                                CloudSyncManager.setIncludeSecretsEnabled(context, it)
+                            }
+                        )
+                    }
+                    OutlinedTextField(
+                        value = backupPassphrase,
+                        onValueChange = { backupPassphrase = it },
+                        label = { Text("كلمة مرور تشفير النسخة (اختياري — AES-256-GCM)", fontSize = 11.sp) },
+                        singleLine = true,
+                        visualTransformation = if (showBackupPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showBackupPass = !showBackupPass }) {
+                                Icon(if (showBackupPass) Icons.Default.VisibilityOff else Icons.Default.Visibility, null)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Text(
-                        "تنبيه أمني: لأسباب أمان Google والمواقع، لا يتم رفع كلمات السر أو ملفات تعريف ارتباط (Cookies) الجلسات الخاصة بالمواقع إلى السحابة؛ يتم استرجاع الروابط والتبويبات والمحادثات والذاكرة فقط.",
+                        "ملاحظة صادقة: لأسباب أمان نظام أندرويد وGoogle، لا يمكن نسخ جلسات الكوكيز المسجّلة داخل مواقع الطرف الثالث أو تسجيل دخول Google عبر إعادة التثبيت؛ تُستعاد جميع مفاتيحك وإعداداتك ومحادثاتك وتبويباتك وحساباتك المحفوظة فوراً عند دخولك بنفس الحساب.",
                         color = Color(0xFFFBBF24),
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp
+                        fontSize = 10.5.sp,
+                        lineHeight = 15.sp
                     )
 
                     if (googleAcc == null) {
@@ -344,9 +491,13 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
                                 enabled = !working,
                                 onClick = {
                                     working = true
-                                    statusText = "جاري حفظ البيانات في Google Drive..."
+                                    statusText = "جاري حفظ النسخة الكاملة في Google Drive..."
                                     scope.launch {
-                                        val res = CloudSyncManager.backupToGoogleDrive(context)
+                                        val res = CloudSyncManager.backupToGoogleDrive(
+                                            context = context,
+                                            includeSecrets = includeSecrets,
+                                            passphrase = backupPassphrase
+                                        )
                                         working = false
                                         statusText = res.message
                                         lastSyncMs = CloudSyncManager.getLastSyncTimestamp(context)
@@ -357,7 +508,7 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
                             ) {
                                 Icon(Icons.Default.CloudUpload, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("رفع نسخة", fontSize = 12.sp)
+                                Text("رفع نسخة كاملة", fontSize = 11.5.sp)
                             }
                             OutlinedButton(
                                 enabled = !working,
@@ -365,10 +516,14 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
                                     working = true
                                     statusText = "جاري استعادة البيانات من Google Drive..."
                                     scope.launch {
-                                        val res = CloudSyncManager.restoreFromGoogleDrive(context)
+                                        val res = CloudSyncManager.restoreFromGoogleDrive(
+                                            context = context,
+                                            passphrase = backupPassphrase
+                                        )
                                         working = false
                                         statusText = res.message
                                         lastSyncMs = CloudSyncManager.getLastSyncTimestamp(context)
+                                        linkedAccounts = CloudSyncManager.loadLinkedGoogleAccounts(context)
                                         res.recoveryIntent?.let { driveConsentLauncher.launch(it) }
                                     }
                                 },
@@ -376,7 +531,7 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
                             ) {
                                 Icon(Icons.Default.CloudDownload, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("استعادة", fontSize = 12.sp)
+                                Text("استعادة", fontSize = 11.5.sp)
                             }
                         }
                     }

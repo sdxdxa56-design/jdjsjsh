@@ -196,6 +196,9 @@ jobs:
           if [ -f exports/NasaqDeck-All-Code-Full.txt ]; then
             cp exports/NasaqDeck-All-Code-Full.txt dist-apk/exports/NasaqDeck-All-Code-Full.txt
           fi
+          if [ -f exports/NasaqDeck-Pro-Code-Full.txt ]; then
+            cp exports/NasaqDeck-Pro-Code-Full.txt dist-apk/exports/NasaqDeck-Pro-Code-Full.txt
+          fi
           if [ -f exports/EXPORT-INFO.txt ]; then
             cp exports/EXPORT-INFO.txt dist-apk/exports/EXPORT-INFO.txt
           fi
@@ -248,6 +251,7 @@ jobs:
             - **نسخة Pro (نفس الاسم `نَسَق دِك | NasaqDeck` ونفس الحزمة `app.nasaqdeck.android` + الدائرة العائمة الذكية Gemini AI):** `NasaqDeck-Pro-v${{ env.APP_VERSION_NAME }}-release.apk`
             - **النسخة العادية المعتمدة لمتجر APKPure (موقّعة بمفتاح Release):** `NasaqDeck-v${{ env.APP_VERSION_NAME }}-release.apk` (`app.nasaqdeck.android`)
             - **تطبيق المطور المستقل (للإدارة وإرسال الإشعارات والتحديث الإجباري فقط — لا يُرفع للمتجر):** `NasaqDeck-Admin-v${{ env.APP_VERSION_NAME }}-release.apk` (`app.nasaqdeck.admin`)
+            - **ملف أكواد نسخة Pro فقط المُتحقّق منه بـ SHA-256:** `NasaqDeck-Pro-Code-Full.txt`
             - **ملف الأكواد الكامل المُتحقّق منه بـ SHA-256:** `NasaqDeck-All-Code-Full.txt` و `EXPORT-INFO.txt`
             - **بصمة التوقيع:** `${{ env.APK_SHA256 }}`
             - **حزمة التجربة فقط (لا تُرفع للمتجر):** `NasaqDeck-v${{ env.APP_VERSION_NAME }}-debug.apk`

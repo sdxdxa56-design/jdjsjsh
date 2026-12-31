@@ -311,7 +311,10 @@ class MainActivity : ComponentActivity() {
                                     9 -> if (BuildConfig.IS_PRO_EDITION) {
                                         ProAiAssistantScreen(onOpenAiBrowser = { selectedTab = 10 })
                                     } else MediaGalleryScreen()
-                                    10 -> if (BuildConfig.IS_PRO_EDITION) ProAiBrowserScreen(onCloseBrowser = { selectedTab = 9 }) else MediaGalleryScreen()
+                                    10 -> if (BuildConfig.IS_PRO_EDITION) ProAiBrowserScreen(
+                                        onCloseBrowser = { selectedTab = 9 },
+                                        onOpenSourceStudy = { selectedTab = 13 }
+                                    ) else MediaGalleryScreen()
                                     11 -> NetworkModeScreen(onBack = { selectedTab = 3 })
                                     12 -> AccountSyncScreen(onBack = { selectedTab = 3 })
                                     13 -> SourceStudyScreen(onBack = { selectedTab = 3 })

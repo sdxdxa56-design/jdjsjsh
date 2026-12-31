@@ -1,8 +1,6 @@
-NasaqDeck Full Source Snapshot
-Version: v1.9.8 (10021)
-GeneratedAt: 2026-12-31T21:39:42.721Z
-Files: 98
-Bytes: 1878138
-SHA256: b1f39d868d9a4cf4739079654ee28a15440e2ef4e4521334bacc0e5193a48a3f
-Path: exports/NasaqDeck-All-Code-Full.txt
-VerifyFooter: # === END OF EXPORT (files=98, ...
+NasaqDeck Source Snapshots
+Version: v1.9.9 (10022)
+GeneratedAt: 2026-12-31T22:40:45.189Z
+[FULL PROJECT] Files: 99 | Bytes: 1950197 | SHA256: 8232051acba1ccf87e20bad8130b30f0188b7387f42c282ee896e4965bf4f3da | Path: exports/NasaqDeck-All-Code-Full.txt
+[ANDROID PRO ONLY] Files: 57 | Bytes: 1322323 | SHA256: fd239b80936365f637bca3a7a94b7e4b959072f36ca3b09d70efa8a89857079d | Path: exports/NasaqDeck-Pro-Code-Full.txt
+VerifyFooter: # === END OF EXPORT (files=..., bodyBytes=..., sha256=...) ===

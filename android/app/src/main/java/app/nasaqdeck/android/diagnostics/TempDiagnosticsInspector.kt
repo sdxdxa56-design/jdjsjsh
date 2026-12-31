@@ -255,6 +255,23 @@ object TempDiagnosticsInspector {
                     "ظهور عائم=$overlayOk | إمكانية وصول=$a11yOk | مفاتيح=${keys.size} (تالفة/403=$badKeys)"
                 )
             )
+            val dlItems = runCatching {
+                app.nasaqdeck.android.pro.browser.ProBrowserDownloads.downloadsFlow.value
+            }.getOrDefault(emptyList())
+            val dlFailed = dlItems.count { it.status == app.nasaqdeck.android.pro.browser.BrowserDownloadStatus.FAILED }
+            val linkedCount = runCatching {
+                app.nasaqdeck.android.cloud.CloudSyncManager.loadLinkedGoogleAccounts(context).size
+            }.getOrDefault(0)
+            val backupIncSecrets = runCatching {
+                app.nasaqdeck.android.cloud.CloudSyncManager.isIncludeSecretsEnabled(context)
+            }.getOrDefault(true)
+            checks.add(
+                ModuleHealthCheck(
+                    "10b. مدير التنزيلات وحسابات Google والربط الذكي",
+                    if (dlFailed > 0) "WARN" else "PASS",
+                    "تنزيلات=${dlItems.size} (فاشلة=$dlFailed) | حسابات Google=$linkedCount | نسخ المفاتيح=$backupIncSecrets"
+                )
+            )
         }
 
         checks.add(

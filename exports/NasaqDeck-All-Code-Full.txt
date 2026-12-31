@@ -1,5 +1,5 @@
 # NasaqDeck Full Project Source Export
-# Files: 98
+# Files: 99
 # Excludes: node_modules, dist, .git, .gradle, build, exports, binaries, secrets, keystores
 
 ===== .env.example =====
@@ -1084,26 +1084,31 @@ print(json.dumps(out))`,
       encoding: 'utf-8',
     });
 
-    // Automatically generate & commit full source TXT snapshot on every push so nothing is ever truncated in chat
+    // Automatically generate & commit full + PRO-ONLY source TXT snapshots on every push so nothing is ever truncated in chat
     const fullExport = buildFullSourceExportBundle(rootDir, false);
+    const proExport = buildFullSourceExportBundle(rootDir, true);
     const exportInfo = [
-      `NasaqDeck Full Source Snapshot`,
+      `NasaqDeck Source Snapshots`,
       `Version: v${activeVersion.versionName} (${activeVersion.versionCode})`,
       `GeneratedAt: ${new Date().toISOString()}`,
-      `Files: ${fullExport.fileCount}`,
-      `Bytes: ${fullExport.byteLength}`,
-      `SHA256: ${fullExport.sha256}`,
-      `Path: exports/NasaqDeck-All-Code-Full.txt`,
-      `VerifyFooter: # === END OF EXPORT (files=${fullExport.fileCount}, ...`,
+      `[FULL PROJECT] Files: ${fullExport.fileCount} | Bytes: ${fullExport.byteLength} | SHA256: ${fullExport.sha256} | Path: exports/NasaqDeck-All-Code-Full.txt`,
+      `[ANDROID PRO ONLY] Files: ${proExport.fileCount} | Bytes: ${proExport.byteLength} | SHA256: ${proExport.sha256} | Path: exports/NasaqDeck-Pro-Code-Full.txt`,
+      `VerifyFooter: # === END OF EXPORT (files=..., bodyBytes=..., sha256=...) ===`,
       ``,
     ].join('\n');
     const exportsDir = path.join(rootDir, 'exports');
     fs.mkdirSync(exportsDir, { recursive: true });
     fs.writeFileSync(path.join(exportsDir, 'NasaqDeck-All-Code-Full.txt'), fullExport.text, 'utf-8');
+    fs.writeFileSync(path.join(exportsDir, 'NasaqDeck-Pro-Code-Full.txt'), proExport.text, 'utf-8');
     fs.writeFileSync(path.join(exportsDir, 'EXPORT-INFO.txt'), exportInfo, 'utf-8');
     files.push({
       path: 'exports/NasaqDeck-All-Code-Full.txt',
       content: fullExport.text,
+      encoding: 'utf-8',
+    });
+    files.push({
+      path: 'exports/NasaqDeck-Pro-Code-Full.txt',
+      content: proExport.text,
       encoding: 'utf-8',
     });
     files.push({
@@ -1896,11 +1901,11 @@ startServer();
 ===== update-manifest.json =====
 {
   "forceUpdate": false,
-  "minRequiredVersionCode": 10021,
-  "latestVersionName": "1.9.8",
-  "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.8-release.apk",
+  "minRequiredVersionCode": 10022,
+  "latestVersionName": "1.9.9",
+  "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.9-release.apk",
   "apkpureStoreUrl": "https://apkpure.com/ar/p/app.nasaqdeck.android",
-  "releaseNotes": "إصدار v1.9.8 (10021): تسجيل صوتي محلي حقيقي (M4A) بدون سحابة، فاحص شامل لـ12 ميزة، فاحص الانحراف والسياق العام لجميع المواقع مع أزرار وسم الخطأ اللحظي، إصلاح حلقات wait_ms وCopilot وgsi/transform وحماية url_bar وإحداثيات tap_xy، وتسمية إصدارات GitHub ديناميكياً مع إرفاق ملف الأكواد الكامل."
+  "releaseNotes": "إصدار v1.9.9 (10022): نسخ احتياطي واستعادة مشفّرة (AES-256-GCM) إلى Google Drive تشمل المفاتيح والخزنة والإعدادات والمذكرات، مدير حسابات Google متعددة داخل التطبيق، مدير تنزيلات شامل للمتصفح مع جسر فوري لتحليل الأكواد، معالج إعداد مفاتيح الذكاء الاصطناعي، إيقاف حلقة التذبذب A↔B وتثبيت قاعدة قراءة النص الفعلي بدلاً من العنوان القديم، وتصدير ملف Pro-only منفصل."
 }
 
 ===== vite.config.ts =====
@@ -6367,8 +6372,8 @@ android {
         applicationId = "app.nasaqdeck.android"
         minSdk = 21
         targetSdk = 35
-        versionCode = 10021
-        versionName = "1.9.8"
+        versionCode = 10022
+        versionName = "1.9.9"
 
         multiDexEnabled = true
         vectorDrawables {
@@ -6839,8 +6844,8 @@ data class ServiceAccountCredentials(
 
 data class RemoteForceUpdateState(
     val forceUpdateEnabled: Boolean = false,
-    val minRequiredVersionCode: Long = 10021L,
-    val latestVersionName: String = "1.9.8",
+    val minRequiredVersionCode: Long = 10022L,
+    val latestVersionName: String = "1.9.9",
     val updateApkUrl: String = "",
     val apkpureStoreUrl: String = "https://apkpure.com/ar/p/app.nasaqdeck.android",
     val releaseNotes: String = ""
@@ -7148,8 +7153,8 @@ object FirebaseAdminRestClient {
 
             RemoteForceUpdateState(
                 forceUpdateEnabled = strParam("force_update_enabled", "false").equals("true", ignoreCase = true),
-                minRequiredVersionCode = strParam("min_required_version_code", "10021").toLongOrNull() ?: 10021L,
-                latestVersionName = strParam("latest_version_name", "1.9.8"),
+                minRequiredVersionCode = strParam("min_required_version_code", "10022").toLongOrNull() ?: 10022L,
+                latestVersionName = strParam("latest_version_name", "1.9.9"),
                 updateApkUrl = strParam("update_apk_url", ""),
                 apkpureStoreUrl = strParam("apkpure_store_url", "https://apkpure.com/ar/p/app.nasaqdeck.android"),
                 releaseNotes = strParam("update_release_notes", "")
@@ -7832,10 +7837,15 @@ package app.nasaqdeck.android.cloud
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.util.Base64
 import app.nasaqdeck.android.data.DailyTaskItem
 import app.nasaqdeck.android.data.NasaqStorage
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+import app.nasaqdeck.android.pro.GeminiApiKeySlot
 import app.nasaqdeck.android.pro.ProAiStorage
+import app.nasaqdeck.android.pro.ProContextDriftInspector
+import app.nasaqdeck.android.pro.ProSecretsVault
+import app.nasaqdeck.android.pro.SecretEntry
 import app.nasaqdeck.android.pro.browser.ProBrowserManager
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.UserRecoverableAuthException
@@ -7847,7 +7857,14 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import java.io.File
 import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -7862,13 +7879,23 @@ import kotlin.coroutines.resume
 data class CloudSyncStatus(
     val ok: Boolean,
     val message: String,
-    val recoveryIntent: Intent? = null
+    val recoveryIntent: Intent? = null,
+    val needsPassphrase: Boolean = false
+)
+
+data class LinkedGoogleAccountItem(
+    val email: String,
+    val label: String = "",
+    val isDefault: Boolean = false,
+    val addedAt: Long = System.currentTimeMillis()
 )
 
 /**
  * Email sign-in via Firebase Authentication (identity ONLY — zero Firestore/storage bills!)
- * + Per-user encrypted/private backup & restore inside the user's OWN Google Drive appDataFolder.
- * Note: Raw API keys and third-party website cookies are NOT uploaded to cloud storage.
+ * + Per-user private backup & restore inside the user's OWN Google Drive appDataFolder.
+ * Supports backing up API keys, saved accounts/secrets, AI preferences, sessions, tasks,
+ * browser tabs, voice memos metadata, and multi-Google account emails — with optional
+ * AES-256-GCM passphrase encryption. Third-party WebView cookies are NOT synced for OS security.
  */
 object CloudSyncManager {
     const val DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata"
@@ -7876,8 +7903,162 @@ object CloudSyncManager {
     private const val PREF_CLOUD = "nasaq_cloud_sync_prefs_v1"
     private const val KEY_LAST_SYNC = "last_sync_ts"
     private const val KEY_LAST_GOOGLE_EMAIL = "last_google_email"
+    private const val KEY_INCLUDE_SECRETS = "include_secrets_in_backup"
+    private const val KEY_LINKED_ACCOUNTS = "linked_google_emails_v1"
+    private const val KEY_AUTO_RESTORED_EMAIL = "auto_restored_once_email"
+    private const val PBKDF2_ITERATIONS = 65_536
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREF_CLOUD, Context.MODE_PRIVATE)
+
+    fun isIncludeSecretsEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_INCLUDE_SECRETS, true)
+
+    fun setIncludeSecretsEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_INCLUDE_SECRETS, enabled).apply()
+    }
+
+    fun hasAutoRestoredFor(context: Context, email: String): Boolean =
+        email.isNotBlank() && prefs(context).getString(KEY_AUTO_RESTORED_EMAIL, null).equals(email, ignoreCase = true)
+
+    fun markAutoRestoredFor(context: Context, email: String) {
+        if (email.isNotBlank()) prefs(context).edit().putString(KEY_AUTO_RESTORED_EMAIL, email).apply()
+    }
+
+    // ---------- Multi-Account Google Manager (Saved Email List for 1-Tap Quick-Fill) ----------
+
+    @Synchronized
+    fun loadLinkedGoogleAccounts(context: Context): List<LinkedGoogleAccountItem> {
+        val raw = prefs(context).getString(KEY_LINKED_ACCOUNTS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val email = o.optString("email", "").trim()
+                if (email.isBlank()) return@mapNotNull null
+                LinkedGoogleAccountItem(
+                    email = email,
+                    label = o.optString("label", "").trim(),
+                    isDefault = o.optBoolean("isDefault", false),
+                    addedAt = o.optLong("addedAt", System.currentTimeMillis())
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    @Synchronized
+    fun saveLinkedGoogleAccounts(context: Context, list: List<LinkedGoogleAccountItem>) {
+        val arr = JSONArray()
+        list.distinctBy { it.email.lowercase() }.take(25).forEach { acc ->
+            arr.put(
+                JSONObject().apply {
+                    put("email", acc.email.trim())
+                    put("label", acc.label.trim())
+                    put("isDefault", acc.isDefault)
+                    put("addedAt", acc.addedAt)
+                }
+            )
+        }
+        prefs(context).edit().putString(KEY_LINKED_ACCOUNTS, arr.toString()).apply()
+    }
+
+    @Synchronized
+    fun addOrUpdateLinkedGoogleAccount(
+        context: Context,
+        email: String,
+        label: String = "",
+        makeDefault: Boolean = false
+    ): List<LinkedGoogleAccountItem> {
+        val clean = email.trim()
+        if (!clean.contains("@")) return loadLinkedGoogleAccounts(context)
+        val current = loadLinkedGoogleAccounts(context).toMutableList()
+        val idx = current.indexOfFirst { it.email.equals(clean, ignoreCase = true) }
+        val shouldDefault = makeDefault || current.isEmpty()
+        val mapped = if (shouldDefault) current.map { it.copy(isDefault = false) }.toMutableList() else current
+        val item = LinkedGoogleAccountItem(
+            email = clean,
+            label = label.trim().ifBlank { clean.substringBefore('@') },
+            isDefault = shouldDefault || (idx >= 0 && current[idx].isDefault),
+            addedAt = System.currentTimeMillis()
+        )
+        if (idx >= 0) mapped[idx] = item else mapped.add(0, item)
+        saveLinkedGoogleAccounts(context, mapped)
+        return mapped
+    }
+
+    @Synchronized
+    fun setDefaultLinkedGoogleAccount(context: Context, email: String): List<LinkedGoogleAccountItem> {
+        val next = loadLinkedGoogleAccounts(context).map {
+            it.copy(isDefault = it.email.equals(email, ignoreCase = true))
+        }
+        saveLinkedGoogleAccounts(context, next)
+        return next
+    }
+
+    @Synchronized
+    fun removeLinkedGoogleAccount(context: Context, email: String): List<LinkedGoogleAccountItem> {
+        val remaining = loadLinkedGoogleAccounts(context)
+            .filterNot { it.email.equals(email, ignoreCase = true) }
+            .toMutableList()
+        if (remaining.isNotEmpty() && remaining.none { it.isDefault }) {
+            remaining[0] = remaining[0].copy(isDefault = true)
+        }
+        saveLinkedGoogleAccounts(context, remaining)
+        return remaining
+    }
+
+    // ---------- Optional Passphrase Encryption (AES-256-GCM + PBKDF2) ----------
+
+    private fun defaultKdfAlgorithm(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) "PBKDF2WithHmacSHA256" else "PBKDF2WithHmacSHA1"
+
+    private fun deriveAesKey(
+        passphrase: String,
+        salt: ByteArray,
+        algorithm: String = defaultKdfAlgorithm(),
+        iterations: Int = PBKDF2_ITERATIONS
+    ): SecretKeySpec {
+        val safeIter = iterations.coerceIn(10_000, 300_000)
+        val factory = SecretKeyFactory.getInstance(algorithm)
+        val spec = PBEKeySpec(passphrase.toCharArray(), salt, safeIter, 256)
+        val keyBytes = factory.generateSecret(spec).encoded
+        spec.clearPassword()
+        return SecretKeySpec(keyBytes, "AES")
+    }
+
+    private fun wrapWithPassphrase(plainJson: String, passphrase: String): JSONObject {
+        val rng = SecureRandom()
+        val salt = ByteArray(16).also { rng.nextBytes(it) }
+        val iv = ByteArray(12).also { rng.nextBytes(it) }
+        val kdf = defaultKdfAlgorithm()
+        val key = deriveAesKey(passphrase, salt, kdf, PBKDF2_ITERATIONS)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        val cipherBytes = cipher.doFinal(plainJson.toByteArray(Charsets.UTF_8))
+        return JSONObject().apply {
+            put("encrypted", true)
+            put("kdf", kdf)
+            put("iter", PBKDF2_ITERATIONS)
+            put("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
+            put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
+            put("data", Base64.encodeToString(cipherBytes, Base64.NO_WRAP))
+            put("exportedAt", System.currentTimeMillis())
+        }
+    }
+
+    private fun unwrapWithPassphrase(envelope: JSONObject, passphrase: String): JSONObject? {
+        return runCatching {
+            val salt = Base64.decode(envelope.getString("salt"), Base64.NO_WRAP)
+            val iv = Base64.decode(envelope.getString("iv"), Base64.NO_WRAP)
+            val data = Base64.decode(envelope.getString("data"), Base64.NO_WRAP)
+            val kdf = envelope.optString("kdf", defaultKdfAlgorithm()).ifBlank { defaultKdfAlgorithm() }
+            val iter = envelope.optInt("iter", PBKDF2_ITERATIONS)
+            val key = deriveAesKey(passphrase, salt, kdf, iter)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            val plain = String(cipher.doFinal(data), Charsets.UTF_8)
+            JSONObject(plain)
+        }.getOrNull()
+    }
 
     fun isFirebaseAuthSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
 
@@ -8045,11 +8226,10 @@ object CloudSyncManager {
         prefs(context).edit().remove(KEY_LAST_GOOGLE_EMAIL).apply()
     }
 
-    private fun buildUserBackupPayload(context: Context): JSONObject {
-        val sessionsRaw = context.getSharedPreferences("nasaq_pro_ai_prefs_v1", Context.MODE_PRIVATE)
-            .getString("ai_chat_sessions_json", "[]") ?: "[]"
-        val activeSessionId = context.getSharedPreferences("nasaq_pro_ai_prefs_v1", Context.MODE_PRIVATE)
-            .getString("active_session_id", "") ?: ""
+    private fun buildUserBackupPayload(context: Context, includeSecrets: Boolean): JSONObject {
+        val aiPrefs = context.getSharedPreferences("nasaq_pro_ai_prefs_v1", Context.MODE_PRIVATE)
+        val sessionsRaw = aiPrefs.getString("ai_chat_sessions_json", "[]") ?: "[]"
+        val activeSessionId = aiPrefs.getString("active_session_id", "") ?: ""
 
         val tasksArr = JSONArray()
         NasaqStorage.loadTasks(context).forEach { t ->
@@ -8080,29 +8260,111 @@ object CloudSyncManager {
             }
         }
 
+        val linkedArr = JSONArray()
+        loadLinkedGoogleAccounts(context).forEach { acc ->
+            linkedArr.put(
+                JSONObject().apply {
+                    put("email", acc.email)
+                    put("label", acc.label)
+                    put("isDefault", acc.isDefault)
+                    put("addedAt", acc.addedAt)
+                }
+            )
+        }
+
+        val voiceMemosRaw = runCatching {
+            val f = File(context.filesDir, "voice_memos_local_v1.json")
+            if (f.exists()) f.readText(Charsets.UTF_8) else "[]"
+        }.getOrDefault("[]")
+
+        val aiSettingsObj = JSONObject().apply {
+            put("selectedModel", ProAiStorage.getSelectedModel(context))
+            put("includeScreenshot", ProAiStorage.isIncludeScreenshot(context))
+            put("autoCaptureSecrets", ProSecretsVault.isAutoCaptureEnabled(context))
+            put("linkedRepo", ProContextDriftInspector.getLinkedRepo(context).orEmpty())
+            put("defaultIdentityId", ProBrowserManager.getDefaultIdentityId(context).orEmpty())
+        }
+
+        val secretsArr = JSONArray()
+        val apiKeysArr = JSONArray()
+        var activeKeyId = ""
+        if (includeSecrets) {
+            ProSecretsVault.loadSecrets(context).forEach { s ->
+                secretsArr.put(
+                    JSONObject().apply {
+                        put("id", s.id)
+                        put("title", s.title)
+                        put("category", s.category)
+                        put("siteOrPackage", s.siteOrPackage)
+                        put("url", s.url)
+                        put("email", s.email)
+                        put("username", s.username)
+                        put("password", s.password)
+                        put("apiTokenOrKey", s.apiTokenOrKey)
+                        put("notes", s.notes)
+                        put("autoCaptured", s.autoCaptured)
+                        put("createdAt", s.createdAt)
+                        put("updatedAt", s.updatedAt)
+                    }
+                )
+            }
+            activeKeyId = ProSecretsVault.getActiveGeminiKeySlot(context)?.id.orEmpty()
+            ProSecretsVault.loadGeminiKeys(context).forEach { k ->
+                apiKeysArr.put(
+                    JSONObject().apply {
+                        put("id", k.id)
+                        put("label", k.label)
+                        put("apiKey", k.apiKey)
+                        put("provider", k.provider)
+                        put("baseUrl", k.baseUrl)
+                        put("customModel", k.customModel)
+                    }
+                )
+            }
+        }
+
         return JSONObject().apply {
-            put("schemaVersion", 1)
+            put("schemaVersion", 2)
+            put("includesSecrets", includeSecrets)
             put("exportedAt", System.currentTimeMillis())
             put("email", currentFirebaseUser(context)?.email ?: currentGoogleAccount(context)?.email.orEmpty())
             put("aiSessions", runCatching { JSONArray(sessionsRaw) }.getOrElse { JSONArray() })
             put("activeSessionId", activeSessionId)
+            put("aiSettings", aiSettingsObj)
             put("tasks", tasksArr)
             put("quickReplies", repliesArr)
             put("browserTabs", tabsArr)
+            put("linkedGoogleAccounts", linkedArr)
+            put("voiceMemosMeta", runCatching { JSONArray(voiceMemosRaw) }.getOrElse { JSONArray() })
+            if (includeSecrets) {
+                put("secretsVault", secretsArr)
+                put("apiKeySlots", apiKeysArr)
+                put("activeApiKeyId", activeKeyId)
+            }
         }
     }
 
-    private fun applyUserBackupPayload(context: Context, payload: JSONObject) {
+    private fun applyUserBackupPayload(context: Context, payload: JSONObject): String {
+        val restoredParts = mutableListOf<String>()
+
         val sessionsArr = payload.optJSONArray("aiSessions")
-        if (sessionsArr != null) {
+        if (sessionsArr != null && sessionsArr.length() > 0) {
             context.getSharedPreferences("nasaq_pro_ai_prefs_v1", Context.MODE_PRIVATE)
                 .edit()
                 .putString("ai_chat_sessions_json", sessionsArr.toString())
                 .apply()
+            restoredParts.add("المحادثات (${sessionsArr.length()})")
         }
         val activeSid = payload.optString("activeSessionId", "")
         if (activeSid.isNotBlank()) {
             ProAiStorage.setActiveSessionId(context, activeSid)
+        }
+
+        payload.optJSONObject("aiSettings")?.let { st ->
+            st.optString("selectedModel").takeIf { it.isNotBlank() }?.let { ProAiStorage.saveSelectedModel(context, it) }
+            if (st.has("includeScreenshot")) ProAiStorage.setIncludeScreenshot(context, st.optBoolean("includeScreenshot", true))
+            if (st.has("autoCaptureSecrets")) ProSecretsVault.setAutoCaptureEnabled(context, st.optBoolean("autoCaptureSecrets", true))
+            st.optString("defaultIdentityId").takeIf { it.isNotBlank() }?.let { ProBrowserManager.setDefaultIdentityId(context, it) }
         }
 
         val tasksArr = payload.optJSONArray("tasks")
@@ -8120,13 +8382,93 @@ object CloudSyncManager {
                     )
                 )
             }
-            if (restoredTasks.isNotEmpty()) NasaqStorage.saveTasks(context, restoredTasks)
+            if (restoredTasks.isNotEmpty()) {
+                NasaqStorage.saveTasks(context, restoredTasks)
+                restoredParts.add("المهام (${restoredTasks.size})")
+            }
         }
 
         val repliesArr = payload.optJSONArray("quickReplies")
         if (repliesArr != null && repliesArr.length() > 0) {
             val list = (0 until repliesArr.length()).mapNotNull { repliesArr.optString(it).takeIf(String::isNotBlank) }
             if (list.isNotEmpty()) NasaqStorage.saveQuickReplies(context, list)
+        }
+
+        val linkedArr = payload.optJSONArray("linkedGoogleAccounts")
+        if (linkedArr != null && linkedArr.length() > 0) {
+            val restoredAccs = (0 until linkedArr.length()).mapNotNull { i ->
+                val o = linkedArr.optJSONObject(i) ?: return@mapNotNull null
+                val email = o.optString("email", "").trim()
+                if (email.isBlank()) return@mapNotNull null
+                LinkedGoogleAccountItem(
+                    email = email,
+                    label = o.optString("label", "").trim(),
+                    isDefault = o.optBoolean("isDefault", false),
+                    addedAt = o.optLong("addedAt", System.currentTimeMillis())
+                )
+            }
+            if (restoredAccs.isNotEmpty()) {
+                saveLinkedGoogleAccounts(context, restoredAccs)
+                restoredParts.add("الحسابات (${restoredAccs.size})")
+            }
+        }
+
+        val voiceArr = payload.optJSONArray("voiceMemosMeta")
+        if (voiceArr != null && voiceArr.length() > 0) {
+            runCatching {
+                val f = File(context.filesDir, "voice_memos_local_v1.json")
+                f.writeText(voiceArr.toString(), Charsets.UTF_8)
+                restoredParts.add("المذكرات (${voiceArr.length()})")
+            }
+        }
+
+        // Restore API keys & Secrets Vault (if included in backup)
+        val keysArr = payload.optJSONArray("apiKeySlots")
+        if (keysArr != null && keysArr.length() > 0) {
+            val restoredSlots = (0 until keysArr.length()).mapNotNull { i ->
+                val o = keysArr.optJSONObject(i) ?: return@mapNotNull null
+                val apiKey = o.optString("apiKey", "").trim()
+                if (apiKey.isBlank()) return@mapNotNull null
+                GeminiApiKeySlot(
+                    id = o.optString("id", java.util.UUID.randomUUID().toString()),
+                    label = o.optString("label", "مفتاح ${i + 1}"),
+                    apiKey = apiKey,
+                    provider = o.optString("provider", GeminiApiKeySlot.detectProviderFromKey(apiKey)),
+                    baseUrl = o.optString("baseUrl", ""),
+                    customModel = o.optString("customModel", "")
+                )
+            }
+            if (restoredSlots.isNotEmpty()) {
+                val activeKeyId = payload.optString("activeApiKeyId", "").takeIf { it.isNotBlank() }
+                ProSecretsVault.saveGeminiKeys(context, restoredSlots, activeKeyId)
+                restoredParts.add("مفاتيح AI (${restoredSlots.size})")
+            }
+        }
+
+        val secretsArr = payload.optJSONArray("secretsVault")
+        if (secretsArr != null && secretsArr.length() > 0) {
+            val restoredSecrets = (0 until secretsArr.length()).mapNotNull { i ->
+                val o = secretsArr.optJSONObject(i) ?: return@mapNotNull null
+                SecretEntry(
+                    id = o.optString("id", java.util.UUID.randomUUID().toString()),
+                    title = o.optString("title", "حساب محفوظ"),
+                    category = o.optString("category", SecretEntry.CATEGORY_ACCOUNT),
+                    siteOrPackage = o.optString("siteOrPackage", ""),
+                    url = o.optString("url", ""),
+                    email = o.optString("email", ""),
+                    username = o.optString("username", ""),
+                    password = o.optString("password", ""),
+                    apiTokenOrKey = o.optString("apiTokenOrKey", ""),
+                    notes = o.optString("notes", ""),
+                    autoCaptured = o.optBoolean("autoCaptured", false),
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                    updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                )
+            }
+            if (restoredSecrets.isNotEmpty()) {
+                ProSecretsVault.saveSecrets(context, restoredSecrets)
+                restoredParts.add("الخزنة (${restoredSecrets.size})")
+            }
         }
 
         val tabsArr = payload.optJSONArray("browserTabs")
@@ -8136,25 +8478,49 @@ object CloudSyncManager {
                 val o = tabsArr.optJSONObject(i) ?: return@mapNotNull null
                 o.optString("url").takeIf { it.startsWith("http") }
             }
-            ProBrowserManager.restoreTabsFromBackup(context, urls)
+            if (urls.isNotEmpty()) {
+                ProBrowserManager.restoreTabsFromBackup(context, urls)
+                restoredParts.add("التبويبات (${urls.size})")
+            }
         }
         ProBrowserManager.reloadFromSharedSession(context)
+        return if (restoredParts.isEmpty()) "تمت الاستعادة بنجاح." else "تمت استعادة: ${restoredParts.joinToString(" • ")} ✓"
     }
 
-    suspend fun backupToGoogleDrive(context: Context): CloudSyncStatus = withContext(Dispatchers.IO) {
+    suspend fun backupToGoogleDrive(
+        context: Context,
+        includeSecrets: Boolean = isIncludeSecretsEnabled(context),
+        passphrase: String = ""
+    ): CloudSyncStatus = withContext(Dispatchers.IO) {
         val account = currentGoogleAccount(context)?.account
             ?: return@withContext CloudSyncStatus(false, "اربط حساب Google أولاً لحفظ النسخة داخل مساحة Drive الخاصة بك.")
         try {
             val token = GoogleAuthUtil.getToken(context, account, "oauth2:$DRIVE_APPDATA_SCOPE")
-            val jsonBytes = buildUserBackupPayload(context).toString().toByteArray(Charsets.UTF_8)
+            val rawPayload = buildUserBackupPayload(context, includeSecrets).toString()
+            val cleanPass = passphrase.trim()
+            val finalObj = if (cleanPass.isNotEmpty()) {
+                wrapWithPassphrase(rawPayload, cleanPass)
+            } else {
+                JSONObject(rawPayload)
+            }
+            val jsonBytes = finalObj.toString().toByteArray(Charsets.UTF_8)
             val existingId = findBackupFileId(token)
+            val encTag = if (cleanPass.isNotEmpty()) " (مشفّرة AES-256-GCM)" else ""
+            val secTag = if (includeSecrets) " — تشمل المفاتيح والخزنة" else " — بدون مفاتيح"
 
-            val conn = if (existingId != null) {
-                (URL("https://www.googleapis.com/upload/drive/v3/files/$existingId?uploadType=media").openConnection() as HttpURLConnection).apply {
+            if (existingId != null) {
+                val conn = (URL("https://www.googleapis.com/upload/drive/v3/files/$existingId?uploadType=media").openConnection() as HttpURLConnection).apply {
                     requestMethod = "PATCH"
                     setRequestProperty("Authorization", "Bearer $token")
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     doOutput = true
+                }
+                conn.outputStream.use { it.write(jsonBytes) }
+                val code = conn.responseCode
+                val resp = readText(conn)
+                conn.disconnect()
+                if (code !in 200..299) {
+                    return@withContext CloudSyncStatus(false, "فشل تحديث النسخة ($code): ${resp.take(120)}")
                 }
             } else {
                 val boundary = "----NasaqDriveSync${System.currentTimeMillis()}"
@@ -8182,27 +8548,14 @@ object CloudSyncManager {
                 if (code !in 200..299) {
                     return@withContext CloudSyncStatus(false, "فشل حفظ النسخة على Google Drive ($code): ${resp.take(120)}")
                 }
-                prefs(context).edit()
-                    .putLong(KEY_LAST_SYNC, System.currentTimeMillis())
-                    .putString(KEY_LAST_GOOGLE_EMAIL, account.name)
-                    .apply()
-                TempDiagnosticsInspector.log("CLOUD_SYNC", "Drive appDataFolder backup created (${jsonBytes.size}B)")
-                return@withContext CloudSyncStatus(true, "تم حفظ بياناتك بنجاح داخل مساحة Google Drive الخاصة بك ✓")
             }
 
-            conn.outputStream.use { it.write(jsonBytes) }
-            val code = conn.responseCode
-            val resp = readText(conn)
-            conn.disconnect()
-            if (code !in 200..299) {
-                return@withContext CloudSyncStatus(false, "فشل تحديث النسخة ($code): ${resp.take(120)}")
-            }
             prefs(context).edit()
                 .putLong(KEY_LAST_SYNC, System.currentTimeMillis())
                 .putString(KEY_LAST_GOOGLE_EMAIL, account.name)
                 .apply()
-            TempDiagnosticsInspector.log("CLOUD_SYNC", "Drive appDataFolder backup updated (${jsonBytes.size}B)")
-            CloudSyncStatus(true, "تم تحديث النسخة الاحتياطية في Google Drive بنجاح ✓")
+            TempDiagnosticsInspector.log("CLOUD_SYNC", "Drive backup ok (${jsonBytes.size}B, secrets=$includeSecrets, enc=${cleanPass.isNotEmpty()})")
+            CloudSyncStatus(true, "تم حفظ نسختك الخاصة في Google Drive$encTag$secTag ✓")
         } catch (rec: UserRecoverableAuthException) {
             CloudSyncStatus(false, "يتطلب موافقتك للوصول لمجلد التطبيق الخاص في Google Drive.", rec.intent)
         } catch (err: Exception) {
@@ -8211,7 +8564,10 @@ object CloudSyncManager {
         }
     }
 
-    suspend fun restoreFromGoogleDrive(context: Context): CloudSyncStatus = withContext(Dispatchers.IO) {
+    suspend fun restoreFromGoogleDrive(
+        context: Context,
+        passphrase: String = ""
+    ): CloudSyncStatus = withContext(Dispatchers.IO) {
         val account = currentGoogleAccount(context)?.account
             ?: return@withContext CloudSyncStatus(false, "اربط حساب Google أولاً لاستعادة بياناتك.")
         try {
@@ -8230,12 +8586,32 @@ object CloudSyncManager {
             if (code !in 200..299) {
                 return@withContext CloudSyncStatus(false, "تعذر تنزيل النسخة ($code): ${text.take(120)}")
             }
-            val payload = JSONObject(text)
-            withContext(Dispatchers.Main) {
+            val rawObj = JSONObject(text)
+            val payload = if (rawObj.optBoolean("encrypted", false)) {
+                val cleanPass = passphrase.trim()
+                if (cleanPass.isEmpty()) {
+                    return@withContext CloudSyncStatus(
+                        ok = false,
+                        message = "هذه النسخة مشفّرة بكلمة مرور — أدخل كلمة المرور في خانة التشفير ثم اضغط «استعادة».",
+                        needsPassphrase = true
+                    )
+                }
+                unwrapWithPassphrase(rawObj, cleanPass)
+                    ?: return@withContext CloudSyncStatus(
+                        ok = false,
+                        message = "كلمة مرور فك التشفير غير صحيحة — حاول مرة أخرى.",
+                        needsPassphrase = true
+                    )
+            } else {
+                rawObj
+            }
+            val summary = withContext(Dispatchers.Main) {
                 applyUserBackupPayload(context, payload)
             }
             prefs(context).edit().putLong(KEY_LAST_SYNC, System.currentTimeMillis()).apply()
-            CloudSyncStatus(true, "تمت استعادة المحادثات والمهام والتبويبات والذاكرة المشتركة من Google Drive بنجاح ✓")
+            account.name?.let { markAutoRestoredFor(context, it) }
+            TempDiagnosticsInspector.log("CLOUD_SYNC", "Drive restore ok: $summary")
+            CloudSyncStatus(true, summary)
         } catch (rec: UserRecoverableAuthException) {
             CloudSyncStatus(false, "يتطلب موافقتك للوصول لمجلد التطبيق الخاص في Google Drive.", rec.intent)
         } catch (err: Exception) {
@@ -8704,6 +9080,23 @@ object TempDiagnosticsInspector {
                         else -> "PASS"
                     },
                     "ظهور عائم=$overlayOk | إمكانية وصول=$a11yOk | مفاتيح=${keys.size} (تالفة/403=$badKeys)"
+                )
+            )
+            val dlItems = runCatching {
+                app.nasaqdeck.android.pro.browser.ProBrowserDownloads.downloadsFlow.value
+            }.getOrDefault(emptyList())
+            val dlFailed = dlItems.count { it.status == app.nasaqdeck.android.pro.browser.BrowserDownloadStatus.FAILED }
+            val linkedCount = runCatching {
+                app.nasaqdeck.android.cloud.CloudSyncManager.loadLinkedGoogleAccounts(context).size
+            }.getOrDefault(0)
+            val backupIncSecrets = runCatching {
+                app.nasaqdeck.android.cloud.CloudSyncManager.isIncludeSecretsEnabled(context)
+            }.getOrDefault(true)
+            checks.add(
+                ModuleHealthCheck(
+                    "10b. مدير التنزيلات وحسابات Google والربط الذكي",
+                    if (dlFailed > 0) "WARN" else "PASS",
+                    "تنزيلات=${dlItems.size} (فاشلة=$dlFailed) | حسابات Google=$linkedCount | نسخ المفاتيح=$backupIncSecrets"
                 )
             )
         }
@@ -9615,7 +10008,10 @@ class MainActivity : ComponentActivity() {
                                     9 -> if (BuildConfig.IS_PRO_EDITION) {
                                         ProAiAssistantScreen(onOpenAiBrowser = { selectedTab = 10 })
                                     } else MediaGalleryScreen()
-                                    10 -> if (BuildConfig.IS_PRO_EDITION) ProAiBrowserScreen(onCloseBrowser = { selectedTab = 9 }) else MediaGalleryScreen()
+                                    10 -> if (BuildConfig.IS_PRO_EDITION) ProAiBrowserScreen(
+                                        onCloseBrowser = { selectedTab = 9 },
+                                        onOpenSourceStudy = { selectedTab = 13 }
+                                    ) else MediaGalleryScreen()
                                     11 -> NetworkModeScreen(onBack = { selectedTab = 3 })
                                     12 -> AccountSyncScreen(onBack = { selectedTab = 3 })
                                     13 -> SourceStudyScreen(onBack = { selectedTab = 3 })
@@ -11321,6 +11717,7 @@ class ProBrowserAgentService : Service() {
             var consecutiveWaitStreak = 0
             var totalWaitCount = 0
             var copilotDelegationWarned = false
+            val recentClickLabels = ArrayDeque<String>()
 
             try {
                 for (step in startStep..maxSteps) {
@@ -11804,6 +12201,44 @@ class ProBrowserAgentService : Service() {
                         } else if (aType !in setOf("wait_ms", "save_memory")) {
                             lastActionSig = ""
                             repeatedActionStreak = 0
+                        }
+
+                        // Hard A↔B click oscillation breaker (fixes 17x backtracks like Artifacts ↔ visibility Preview!)
+                        if (aType == "click") {
+                            val normLabel = effectiveAct.label.trim().lowercase().take(28).ifBlank { "el#${effectiveAct.elId ?: -1}" }
+                            val projectedClicks = recentClickLabels.toMutableList().apply { add(normLabel) }
+                            val tail4 = projectedClicks.takeLast(4)
+                            val isAbPingPong = tail4.size == 4 && tail4.toSet().size == 2 &&
+                                tail4[0] == tail4[2] && tail4[1] == tail4[3]
+                            val freqInLast6 = projectedClicks.takeLast(6).count { it == normLabel }
+                            if (isAbPingPong || freqInLast6 >= 4) {
+                                val oscMsg = "⛔ تم إيقاف التبديل المتكرر بين زرين (${tail4.distinct().joinToString(" ↔ ")}) لكسر حلقة التذبذب! اقرأ المحتوى الظاهر أو اختر خطوة أخرى أو تدخّل يدوياً ثم اضغط متابعة."
+                                ProContextDriftInspector.recordEvent(
+                                    applicationContext, "AB_CLICK_OSCILLATION", "ERROR", dom.url, goal, oscMsg
+                                )
+                                ProBrowserTraceRecorder.recordAction(
+                                    applicationContext, runId, step, "click", normLabel,
+                                    false, "AB_OSCILLATION_BLOCKED", "BREAKER", 0L, dom.domHash, dom.domHash,
+                                    details = tail4.joinToString("->")
+                                )
+                                logs.add(oscMsg)
+                                ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "⏸ $oscMsg", stepIndex = step))
+                                ProBrowserManager.updateAgentState {
+                                    it.copy(
+                                        status = BrowserAgentRunStatus.PAUSED_USER_HELP,
+                                        statusMessage = "توقف: تذبذب متكرر بين زرين",
+                                        pauseReason = oscMsg
+                                    )
+                                }
+                                sendCompletionAlert("⏸ أُوقف التذبذب بين زرين", oscMsg)
+                                finalStatus = "PAUSED_USER_HELP"
+                                finalSummary = oscMsg
+                                pausedForHelp = true
+                                stopNow = true
+                                break
+                            }
+                            recentClickLabels.addLast(normLabel)
+                            while (recentClickLabels.size > 6) recentClickLabels.removeFirst()
                         }
 
                         val res = ProBrowserManager.executeAction(applicationContext, effectiveAct, dom.domHash)
@@ -12770,6 +13205,345 @@ object ProBrowserDomScript {
 }
 
 
+===== android/app/src/main/java/app/nasaqdeck/android/pro/browser/ProBrowserDownloads.kt =====
+package app.nasaqdeck.android.pro.browser
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.webkit.CookieManager
+import android.webkit.URLUtil
+import androidx.core.content.FileProvider
+import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+
+enum class BrowserDownloadStatus {
+    DOWNLOADING,
+    COMPLETED,
+    FAILED
+}
+
+data class BrowserDownloadItem(
+    val id: String = UUID.randomUUID().toString(),
+    val fileName: String,
+    val url: String,
+    val mimeType: String = "application/octet-stream",
+    val totalBytes: Long = -1L,
+    val downloadedBytes: Long = 0L,
+    val status: BrowserDownloadStatus = BrowserDownloadStatus.DOWNLOADING,
+    val localPath: String = "",
+    val contentUriString: String = "",
+    val errorMessage: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    val progressPercent: Int
+        get() = if (totalBytes > 0L) ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100) else -1
+
+    val isAnalyzableCode: Boolean
+        get() {
+            val ext = fileName.substringAfterLast('.', "").lowercase()
+            return ext in setOf(
+                "zip", "txt", "kt", "kts", "java", "xml", "gradle", "json", "ts", "tsx",
+                "js", "jsx", "py", "md", "properties", "yaml", "yml", "html", "css", "sql", "sh"
+            )
+        }
+}
+
+/**
+ * Universal in-app Download Manager for ProAiBrowser WebView.
+ * Saves any file from any website (ZIP, APK, MP4, PDF, code, etc.) cleanly to Downloads/NasaqDeck
+ * and bridges downloaded ZIP/source files directly to SourceStudyScreen with 1 tap.
+ */
+object ProBrowserDownloads {
+    private const val PREF_NAME = "nasaq_browser_downloads_v1"
+    private const val KEY_ITEMS = "download_items_json"
+    private const val MAX_ITEMS = 50
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _downloadsFlow = MutableStateFlow<List<BrowserDownloadItem>>(emptyList())
+    val downloadsFlow: StateFlow<List<BrowserDownloadItem>> = _downloadsFlow.asStateFlow()
+
+    /** Pending file URI handed from Download Manager -> SourceStudyScreen for instant inspection */
+    private val _pendingSourceStudyUri = MutableStateFlow<Uri?>(null)
+    val pendingSourceStudyUri: StateFlow<Uri?> = _pendingSourceStudyUri.asStateFlow()
+
+    @Volatile
+    private var loaded = false
+
+    fun ensureLoaded(context: Context) {
+        if (loaded) return
+        loaded = true
+        val raw = context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_ITEMS, null) ?: return
+        val items = runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val st = runCatching {
+                    BrowserDownloadStatus.valueOf(o.optString("status", "FAILED"))
+                }.getOrDefault(BrowserDownloadStatus.FAILED)
+                BrowserDownloadItem(
+                    id = o.optString("id", UUID.randomUUID().toString()),
+                    fileName = o.optString("fileName", "download"),
+                    url = o.optString("url", ""),
+                    mimeType = o.optString("mimeType", "application/octet-stream"),
+                    totalBytes = o.optLong("totalBytes", -1L),
+                    downloadedBytes = o.optLong("downloadedBytes", 0L),
+                    status = if (st == BrowserDownloadStatus.DOWNLOADING) BrowserDownloadStatus.FAILED else st,
+                    localPath = o.optString("localPath", ""),
+                    contentUriString = o.optString("contentUriString", ""),
+                    errorMessage = o.optString("errorMessage", "").takeIf { it.isNotBlank() },
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                )
+            }
+        }.getOrDefault(emptyList())
+        _downloadsFlow.value = items
+    }
+
+    private fun persist(context: Context) {
+        val arr = JSONArray()
+        _downloadsFlow.value.take(MAX_ITEMS).forEach { it ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", it.id)
+                    put("fileName", it.fileName)
+                    put("url", it.url)
+                    put("mimeType", it.mimeType)
+                    put("totalBytes", it.totalBytes)
+                    put("downloadedBytes", it.downloadedBytes)
+                    put("status", it.status.name)
+                    put("localPath", it.localPath)
+                    put("contentUriString", it.contentUriString)
+                    if (!it.errorMessage.isNullOrBlank()) put("errorMessage", it.errorMessage)
+                    put("createdAt", it.createdAt)
+                }
+            )
+        }
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ITEMS, arr.toString())
+            .apply()
+    }
+
+    fun requestAnalyzeInSourceStudy(uri: Uri) {
+        _pendingSourceStudyUri.value = uri
+    }
+
+    fun consumePendingSourceStudyUri(): Uri? {
+        val current = _pendingSourceStudyUri.value
+        _pendingSourceStudyUri.value = null
+        return current
+    }
+
+    fun sanitizeFileName(raw: String): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\').trim()
+            .replace(Regex("[\\r\\n\\t:*?\"<>|]"), "_")
+            .replace("..", "_")
+            .trim('.')
+        return base.ifBlank { "nasaq_download_${System.currentTimeMillis()}.bin" }.take(120)
+    }
+
+    fun enqueueDownload(
+        context: Context,
+        rawUrl: String,
+        userAgent: String? = null,
+        contentDisposition: String? = null,
+        mimeType: String? = null,
+        contentLength: Long = -1L,
+        onStarted: ((String) -> Unit)? = null
+    ) {
+        val ctx = context.applicationContext
+        ensureLoaded(ctx)
+        val url = rawUrl.trim()
+        if (!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) {
+            TempDiagnosticsInspector.logWarn("BROWSER_DL", "Blocked unsupported scheme: ${url.take(60)}")
+            onStarted?.invoke("لا يمكن تنزيل هذا الرابط (صيغة غير مدعومة)")
+            return
+        }
+
+        val guessed = runCatching {
+            URLUtil.guessFileName(url, contentDisposition, mimeType)
+        }.getOrDefault("download_${System.currentTimeMillis()}")
+        val safeName = sanitizeFileName(guessed)
+        val resolvedMime = mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+        val itemId = UUID.randomUUID().toString()
+        val initial = BrowserDownloadItem(
+            id = itemId,
+            fileName = safeName,
+            url = url,
+            mimeType = resolvedMime,
+            totalBytes = contentLength,
+            status = BrowserDownloadStatus.DOWNLOADING
+        )
+        _downloadsFlow.value = (listOf(initial) + _downloadsFlow.value).take(MAX_ITEMS)
+        persist(ctx)
+        onStarted?.invoke("⬇ بدأ التنزيل: $safeName")
+
+        scope.launch {
+            runCatching {
+                val cookies = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                    if (!userAgent.isNullOrBlank()) setRequestProperty("User-Agent", userAgent)
+                    if (!cookies.isNullOrBlank()) setRequestProperty("Cookie", cookies)
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    conn.disconnect()
+                    throw IllegalStateException("HTTP $code")
+                }
+                val total = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    conn.contentLengthLong.takeIf { it > 0L } ?: contentLength
+                } else {
+                    conn.contentLength.toLong().takeIf { it > 0L } ?: contentLength
+                }
+
+                // Always write a local copy inside app's external files (for reliable in-app SourceStudy/open)
+                // AND mirror to public Downloads/NasaqDeck on Android 10+ via MediaStore
+                val appDir = File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: ctx.filesDir, "NasaqDeck").apply {
+                    mkdirs()
+                }
+                val targetFile = File(appDir, safeName)
+                var downloaded = 0L
+                var lastEmit = 0L
+                val buf = ByteArray(16 * 1024)
+                conn.inputStream.use { input ->
+                    FileOutputStream(targetFile).use { out ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            downloaded += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmit > 350L) {
+                                lastEmit = now
+                                updateItem(itemId) {
+                                    it.copy(downloadedBytes = downloaded, totalBytes = total)
+                                }
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+                conn.disconnect()
+
+                // Mirror to public Downloads/NasaqDeck so the user also sees it in the Files app
+                val publicUriStr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    runCatching {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                            put(MediaStore.Downloads.MIME_TYPE, resolvedMime)
+                            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/NasaqDeck")
+                            put(MediaStore.Downloads.IS_PENDING, 1)
+                        }
+                        val resolver = ctx.contentResolver
+                        val inserted = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        if (inserted != null) {
+                            resolver.openOutputStream(inserted)?.use { pubOut ->
+                                targetFile.inputStream().use { fi -> fi.copyTo(pubOut) }
+                            }
+                            values.clear()
+                            values.put(MediaStore.Downloads.IS_PENDING, 0)
+                            resolver.update(inserted, values, null, null)
+                        }
+                        inserted?.toString().orEmpty()
+                    }.getOrDefault("")
+                } else ""
+
+                val usableUri = publicUriStr.ifBlank { Uri.fromFile(targetFile).toString() }
+                updateItem(itemId) {
+                    it.copy(
+                        downloadedBytes = downloaded,
+                        totalBytes = if (total > 0L) total else downloaded,
+                        status = BrowserDownloadStatus.COMPLETED,
+                        localPath = targetFile.absolutePath,
+                        contentUriString = usableUri
+                    )
+                }
+                persist(ctx)
+                TempDiagnosticsInspector.log("BROWSER_DL", "Downloaded $safeName (${downloaded}B)")
+            }.onFailure { err ->
+                updateItem(itemId) {
+                    it.copy(
+                        status = BrowserDownloadStatus.FAILED,
+                        errorMessage = err.localizedMessage ?: "فشل التنزيل"
+                    )
+                }
+                persist(ctx)
+                TempDiagnosticsInspector.logError("BROWSER_DL", "Failed $safeName", err)
+            }
+        }
+    }
+
+    private fun updateItem(id: String, transform: (BrowserDownloadItem) -> BrowserDownloadItem) {
+        _downloadsFlow.value = _downloadsFlow.value.map { if (it.id == id) transform(it) else it }
+    }
+
+    fun deleteItem(context: Context, id: String) {
+        val ctx = context.applicationContext
+        val target = _downloadsFlow.value.firstOrNull { it.id == id }
+        if (target?.localPath?.isNotBlank() == true) {
+            runCatching { File(target.localPath).delete() }
+        }
+        _downloadsFlow.value = _downloadsFlow.value.filterNot { it.id == id }
+        persist(ctx)
+    }
+
+    fun resolveReadableUri(context: Context, item: BrowserDownloadItem): Uri? {
+        if (item.localPath.isNotBlank()) {
+            val f = File(item.localPath)
+            if (f.exists()) {
+                return runCatching {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                }.getOrElse { Uri.fromFile(f) }
+            }
+        }
+        return item.contentUriString.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+    }
+
+    fun openDownloadedFile(context: Context, item: BrowserDownloadItem): Boolean {
+        val uri = resolveReadableUri(context, item) ?: return false
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, item.mimeType.ifBlank { "*/*" })
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun formatBytes(bytes: Long): String = when {
+        bytes < 0L -> "—"
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
+        else -> String.format(java.util.Locale.US, "%.1f MB", bytes.toFloat() / (1024f * 1024f))
+    }
+}
+
+
 ===== android/app/src/main/java/app/nasaqdeck/android/pro/browser/ProBrowserManager.kt =====
 package app.nasaqdeck.android.pro.browser
 
@@ -12990,6 +13764,7 @@ object ProBrowserManager {
     fun ensureInitialized(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        ProBrowserDownloads.ensureLoaded(ctx)
         reloadFromSharedSession(ctx)
         if (tabsMap.isEmpty()) {
             val savedUrls = loadSavedTabUrls(ctx)
@@ -13347,6 +14122,19 @@ object ProBrowserManager {
         }
 
         wv.addJavascriptInterface(VaultBridge(ctx), "NasaqVaultBridge")
+
+        wv.setDownloadListener { dlUrl, userAgent, contentDisposition, mimetype, contentLength ->
+            ProBrowserDownloads.enqueueDownload(
+                context = ctx,
+                rawUrl = dlUrl,
+                userAgent = userAgent,
+                contentDisposition = contentDisposition,
+                mimeType = mimetype,
+                contentLength = contentLength
+            ) { msg ->
+                appendChat(BrowserChatEntry(role = "system", text = msg))
+            }
+        }
 
         wv.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -14221,6 +15009,31 @@ object ProBrowserManager {
                     reasonCode = if (saved != null) "OK" else "SECRET_SAVE_FAILED",
                     method = "SAVE_SECRET",
                     isSecret = true
+                )
+            }
+
+            "handoff_to_floating" -> {
+                val taskNote = action.text?.trim().orEmpty().ifBlank { action.label }
+                if (taskNote.isNotBlank()) {
+                    updateMemory(mapOf("مهمة_العائم_المسندة" to taskNote))
+                }
+                val launched = runCatching {
+                    val intent = android.content.Intent(
+                        context,
+                        app.nasaqdeck.android.pro.FloatingAiAssistantService::class.java
+                    ).apply {
+                        putExtra(app.nasaqdeck.android.pro.FloatingAiAssistantService.EXTRA_START_EXPANDED, true)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
+                    else context.startService(intent)
+                    true
+                }.getOrDefault(false)
+                BrowserActionExecResult(
+                    ok = launched,
+                    reasonCode = if (launched) "OK" else "HANDOFF_FAILED",
+                    method = "HANDOFF_FLOATING",
+                    afterValue = taskNote.take(80),
+                    durationMs = System.currentTimeMillis() - t0
                 )
             }
 
@@ -16570,8 +17383,9 @@ data class MultiProviderCallResult(
  */
 object ProAiProviderRouter {
     private const val GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-    private const val FAST_CONNECT_TIMEOUT_MS = 7_000
-    private const val FAST_READ_TIMEOUT_MS = 14_000
+    private const val FAST_CONNECT_TIMEOUT_MS = 6_000
+    private const val FAST_READ_TIMEOUT_MS = 12_000
+    private const val HEAVY_READ_TIMEOUT_MS = 8_500
     // Track recent latency per model so the fastest healthy model always leads
     private val modelAvgLatencyMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
@@ -16903,10 +17717,11 @@ object ProAiProviderRouter {
                 put("generationConfig", JSONObject().put("temperature", temperature).put("maxOutputTokens", maxOutputTokens))
             }
 
+            val isHeavyModel = model.contains("hydrogen", true) || model.contains("neon", true) || model.contains("pro", true)
             val conn = (URL("$GEMINI_BASE/$model:generateContent").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = FAST_CONNECT_TIMEOUT_MS
-                readTimeout = FAST_READ_TIMEOUT_MS
+                readTimeout = if (isHeavyModel) HEAVY_READ_TIMEOUT_MS else FAST_READ_TIMEOUT_MS
                 doOutput = true
                 useCaches = false
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
@@ -18474,32 +19289,34 @@ object ProGeminiClient {
 أنت «وكيل متصفح نَسَق دِك Pro الذكي» — وكيل ذاتي يتحكم في تبويبات متعددة عبر DOM/JS.
 
 قواعد صارمة (بالأولوية):
-0. **طلب المستخدم الحالي هو الأمر الوحيد (ممنوع الانحراف):**
-   - قارن اسم المشروع/الموضوع في طلب المستخدم مع `ACTIVE_TAB`.
-   - إذا كان التبويب النشط لمشروع **مختلف** (مثلاً المستخدم طلب «تيك توك» والتبويب المفتوح «أندرويد سيل»):
+0. **طلب المستخدم الحالي + المحتوى المرئي الفعلي هما الأمر الوحيد (ممنوع الانحراف أو الاعتماد على عنوان قديم):**
+   - **هام جداً:** في تطبيقات SPA مثل AI Studio، قد يبقى `<title>` أو اسم التبويب قديماً (مثلاً «أندرويد سيل») بينما **المعاينة الفعلية و`VISIBLE_PAGE_TEXT` يعرضان مشروعاً مختلفاً («تيك فلو» / TikTok)**! احكم دائماً على **النص والصورة الفعلية للمعاينة** وليس العنوان `<title>` وحده.
+   - إذا اختلف المشروع الفعلي الظاهر عن طلب المستخدم:
      أ) ابحث في `OPEN_TABS` عن تبويب يطابق الطلب واستخدم `switch_tab`.
-     ب) إن لم تجده: **ممنوع لمس التبويب الحالي أو تطوير مشروع آخر!** استدعِ `need_user_help` وأخبر المستخدم بوضوح أن التبويب المفتوح هو مشروع مختلف واطلب الرابط أو التبويب الصحيح.
+     ب) إن لم تجده: **ممنوع لمس التبويب الحالي أو تطوير مشروع آخر!** استدعِ `need_user_help` وأخبر المستخدم بوضوح واطلب الرابط أو التبويب الصحيح.
    - تجاهل أي رسالة قديمة في السياق/الذاكرة تتحدث عن مشروع مختلف عن طلب المستخدم الحالي.
-1. نفّذ على جميع المواقع (AI Studio, GitHub, Render...) وشارك القيم بين التبويبات عبر `save_memory`. لا تكرر حفظ قيمة موجودة بنفس المفتاح.
+1. نفّذ على جميع المواقع (AI Studio, GitHub, Render, إلخ) وشارك القيم بين التبويبات عبر `save_memory`. لا تكرر حفظ قيمة موجودة بنفس المفتاح.
 2. تسجيل الدخول: استخدم `fill_secret` مع `secret_id` و`field` (أو الهوية الافتراضية بالخزنة). لا تطبع كلمات السر.
 3. **الدفع (Batching):** اجمع 2–5 خطوات متتالية ظاهرة بنفس الشاشة (`fill` + `click` الإرسال، حقلي دخول + `Sign in`، `save_memory` + `switch_tab`).
 4. **توقف بعد أي نقرة تفتح نافذة/نموذج** (`Add secret`, `Settings`, `New`, `Secrets`) ولا تخمّن أرقام حقول لم تظهر بعد.
-5. **ممنوع التكرار أو الهلوسة:**
+5. **ممنوع التكرار أو التذبذب أو الهلوسة:**
+   - **ممنوع التبديل المتكرر بين زرين مثل `Artifacts` ↔ `Preview / visibility` أكثر من مرة!** إن لم تجد المطلوب في اللوحة، اقرأ `VISIBLE_PAGE_TEXT` أو استخدم `need_user_help` فوراً.
    - لا تعيد النقر على اسم ملف أنت مفتوحه أصلاً (`github.com/.../blob/...`).
    - لا ترجع بين تبويبين (GitHub ↔ Render) لنفس المعلومة؛ احفظها مرة واحدة وابقَ بالتبويب المستهدف.
    - إذا فشل `fill` مرتين (`FILL_ERROR`) أو تعذّر الإدخال، **ممنوع استدعاء `done`** — استدعِ `need_user_help` وأخبر المستخدم بصدق.
    - إذا ظهر `AT_BOTTOM` أو `SCREEN_UNCHANGED` لا تكرر نفس التمرير.
    - **ممنوع انتظار مساعد ذكاء خارجي (مثل GitHub Copilot / كوبايليت) لقراءة الملفات!** افتح ملفات المستودع أو روابطها مباشرة واقرأ محتواها بنفسك من DOM أو `raw.githubusercontent.com`.
    - **ممنوع إنشاء مستودع GitHub جديد (`github.com/new` أو `New repository`)** إذا كان هناك مستودع مرتبط بالمشروع بالفعل ولم يطلب المستخدم صراحةً إنشاء مستودع جديد.
-6. وضع القراءة فقط (إذا سأل المستخدم «ماذا ترى/اشرح/لا تنفذ»): أجب نصياً ولا تخرج أي أوامر.
-7. استخدم `need_user_help` عند: اختلاف المشروع المطلوب عن التبويب المفتوح، غموض الطلب، أو CAPTCHA/OTP/دفع. استخدم `done` فقط بعد تحقق المطلوب فعلياً.
+6. **التعاون مع المساعد العائم («اليد الطويلة»):** إذا احتجت تنفيذ خطوة **خارج المتصفح** (تطبيق آخر على الهاتف، إعدادات النظام، Google Chrome الخارجي): احفظ التفاصيل في `save_memory` ثم استدعِ **`handoff_to_floating`** مع `text` يصف المهمة للمساعد العائم.
+7. وضع القراءة فقط (إذا سأل المستخدم «ماذا ترى/اشرح/لا تنفذ»): أجب نصياً ولا تخرج أي أوامر.
+8. استخدم `need_user_help` عند: اختلاف المشروع المطلوب عن التبويب المفتوح، غموض الطلب، أو CAPTCHA/OTP/دفع. استخدم `done` فقط بعد تحقق المطلوب فعلياً.
 
 الإخراج الإلزامي (سطر شرح عربي مختصر ثم الوسم):
 <nasaq_browser_actions>
 [{"type":"fill","el_id":12,"text":"...","submit":false,"label":"..."},{"type":"click","el_id":13,"label":"..."}]
 </nasaq_browser_actions>
 
-الأوامر المسموحة: `navigate_url`(url,label), `open_tab`(url,label), `switch_tab`(tab_id,label), `close_tab`(tab_id,label), `click`(el_id,label), `fill`(el_id,text,submit,label), `fill_secret`(el_id,secret_id,field,submit,label), `select_option`(el_id,text,label), `scroll`(direction,label), `press_enter`(label), `go_back`(label), `reload`(label), `wait_ms`(ms,label), `save_memory`(memory_key,text,label), `save_secret`(title,site,url,email,username,password,token,label), `need_user_help`(text,label), `done`(text,label).
+الأوامر المسموحة: `navigate_url`(url,label), `open_tab`(url,label), `switch_tab`(tab_id,label), `close_tab`(tab_id,label), `click`(el_id,label), `fill`(el_id,text,submit,label), `fill_secret`(el_id,secret_id,field,submit,label), `select_option`(el_id,text,label), `scroll`(direction,label), `press_enter`(label), `go_back`(label), `reload`(label), `wait_ms`(ms,label), `save_memory`(memory_key,text,label), `save_secret`(title,site,url,email,username,password,token,label), `handoff_to_floating`(text,label), `need_user_help`(text,label), `done`(text,label).
 """
 
     suspend fun sendBrowserTurn(
@@ -21354,6 +22171,11 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
     var fbUser by remember { mutableStateOf(CloudSyncManager.currentFirebaseUser(context)) }
     var googleAcc by remember { mutableStateOf(CloudSyncManager.currentGoogleAccount(context)) }
     var lastSyncMs by remember { mutableLongStateOf(CloudSyncManager.getLastSyncTimestamp(context)) }
+    var includeSecrets by remember { mutableStateOf(CloudSyncManager.isIncludeSecretsEnabled(context)) }
+    var backupPassphrase by remember { mutableStateOf("") }
+    var showBackupPass by remember { mutableStateOf(false) }
+    var linkedAccounts by remember { mutableStateOf(CloudSyncManager.loadLinkedGoogleAccounts(context)) }
+    var newLinkedEmail by remember { mutableStateOf("") }
 
     var emailInput by remember { mutableStateOf("") }
     var passwordInput by remember { mutableStateOf("") }
@@ -21370,11 +22192,24 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
             val silentAcc = CloudSyncManager.trySilentGoogleSignIn(context)
             if (silentAcc != null) {
                 googleAcc = silentAcc
+                silentAcc.email?.let { em ->
+                    linkedAccounts = CloudSyncManager.addOrUpdateLinkedGoogleAccount(context, em)
+                }
                 if (fbUser == null) {
                     val linked = CloudSyncManager.linkGoogleAccountToFirebase(context, silentAcc)
                     fbUser = CloudSyncManager.currentFirebaseUser(context)
                     statusText = linked.message
                 }
+            }
+        }
+        // Automatically attempt restore once after reinstall when Google account is connected
+        val signedEmail = googleAcc?.email.orEmpty()
+        if (signedEmail.isNotBlank() && !CloudSyncManager.hasAutoRestoredFor(context, signedEmail)) {
+            val autoRes = CloudSyncManager.restoreFromGoogleDrive(context, backupPassphrase)
+            if (autoRes.ok || autoRes.needsPassphrase) {
+                statusText = autoRes.message
+                lastSyncMs = CloudSyncManager.getLastSyncTimestamp(context)
+                linkedAccounts = CloudSyncManager.loadLinkedGoogleAccounts(context)
             }
         }
     }
@@ -21392,12 +22227,25 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
         runCatching { task.getResult(ApiException::class.java) }
             .onSuccess { acc ->
                 googleAcc = acc
+                acc.email?.let { em ->
+                    linkedAccounts = CloudSyncManager.addOrUpdateLinkedGoogleAccount(context, em)
+                }
                 working = true
                 scope.launch {
                     val linked = CloudSyncManager.linkGoogleAccountToFirebase(context, acc)
                     fbUser = CloudSyncManager.currentFirebaseUser(context)
+                    val autoMsg = acc.email?.let { em ->
+                        if (!CloudSyncManager.hasAutoRestoredFor(context, em)) {
+                            val r = CloudSyncManager.restoreFromGoogleDrive(context, backupPassphrase)
+                            if (r.ok || r.needsPassphrase) {
+                                lastSyncMs = CloudSyncManager.getLastSyncTimestamp(context)
+                                linkedAccounts = CloudSyncManager.loadLinkedGoogleAccounts(context)
+                                "\n${r.message}"
+                            } else ""
+                        } else ""
+                    }.orEmpty()
                     working = false
-                    statusText = linked.message
+                    statusText = linked.message + autoMsg
                 }
             }
             .onFailure { err ->
@@ -21609,7 +22457,90 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
             }
         }
 
-        // Card 2: Google Drive appDataFolder Sync
+        // Card 1b: Multi-Account Google Manager (Saved Email List for 1-Tap Quick-Fill in Browser)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF111C31)),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(18.dp))
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.SwitchAccount, null, tint = Color(0xFF38BDF8))
+                        Spacer(Modifier.width(8.dp))
+                        Text("إدارة حسابات Google المتعددة (${linkedAccounts.size})", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color.White)
+                    }
+                    Text(
+                        "أضف عدة إيميلات Google لاستخدامها بسرعة بضغطة واحدة داخل المتصفح الذكي ونسخها احتياطياً مع حسابك. ملاحظة أمنية: تمنع Google تجاوز التحقق داخل WebView المدمج، لذا عند ظهور حظر تسجيل دخول Google نفتح لك Chrome الرسمي مباشرة.",
+                        fontSize = 11.sp,
+                        color = NasaqMuted,
+                        lineHeight = 16.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = newLinkedEmail,
+                            onValueChange = { newLinkedEmail = it },
+                            placeholder = { Text("name@gmail.com", fontSize = 11.5.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            enabled = newLinkedEmail.contains("@"),
+                            onClick = {
+                                linkedAccounts = CloudSyncManager.addOrUpdateLinkedGoogleAccount(context, newLinkedEmail)
+                                newLinkedEmail = ""
+                                statusText = "تمت إضافة الحساب لقائمة التعبئة السريعة ✓"
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
+                        ) {
+                            Text("إضافة", fontSize = 11.5.sp)
+                        }
+                    }
+                    linkedAccounts.forEach { acc ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    1.dp,
+                                    if (acc.isDefault) NasaqTeal else Color(0xFF1E293B),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    acc.email,
+                                    fontSize = 12.sp,
+                                    color = if (acc.isDefault) NasaqTeal else Color.White,
+                                    fontWeight = if (acc.isDefault) FontWeight.Bold else FontWeight.Normal
+                                )
+                                if (acc.isDefault) Text("الحساب الافتراضي", fontSize = 10.sp, color = Color(0xFF34D399))
+                            }
+                            Row {
+                                if (!acc.isDefault) {
+                                    TextButton(
+                                        onClick = { linkedAccounts = CloudSyncManager.setDefaultLinkedGoogleAccount(context, acc.email) },
+                                        contentPadding = PaddingValues(horizontal = 6.dp)
+                                    ) { Text("افتراضي", fontSize = 10.5.sp, color = NasaqGold) }
+                                }
+                                IconButton(
+                                    onClick = { linkedAccounts = CloudSyncManager.removeLinkedGoogleAccount(context, acc.email) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, null, tint = Color(0xFFF87171), modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Card 2: Google Drive appDataFolder Full Sync
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = NasaqSurface),
@@ -21623,16 +22554,49 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
                         Text("مساحة Google Drive الخاصة (appDataFolder)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     }
                     Text(
-                        "تُحفظ محادثات الذكاء الموحدة، الذاكرة المشتركة، التبويبات المحفوظة، والمنبهات داخل مساحة Drive الخاصة بكل مستخدم (بدون استهلاك أي تخزين من السيرفر).",
+                        "تُحفظ محادثات الذكاء، الذاكرة المشتركة، التبويبات، المهام، إعدادات النموذج، المذكرات النصية، قائمة حسابات Google، ومفاتيح API والخزنة (حسب اختيارك) داخل مساحة Drive الخاصة بك وحدك.",
                         color = NasaqMuted,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "تضمين مفاتيح API وكلمات السر المحفوظة",
+                            fontSize = 12.sp,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = includeSecrets,
+                            onCheckedChange = {
+                                includeSecrets = it
+                                CloudSyncManager.setIncludeSecretsEnabled(context, it)
+                            }
+                        )
+                    }
+                    OutlinedTextField(
+                        value = backupPassphrase,
+                        onValueChange = { backupPassphrase = it },
+                        label = { Text("كلمة مرور تشفير النسخة (اختياري — AES-256-GCM)", fontSize = 11.sp) },
+                        singleLine = true,
+                        visualTransformation = if (showBackupPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showBackupPass = !showBackupPass }) {
+                                Icon(if (showBackupPass) Icons.Default.VisibilityOff else Icons.Default.Visibility, null)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Text(
-                        "تنبيه أمني: لأسباب أمان Google والمواقع، لا يتم رفع كلمات السر أو ملفات تعريف ارتباط (Cookies) الجلسات الخاصة بالمواقع إلى السحابة؛ يتم استرجاع الروابط والتبويبات والمحادثات والذاكرة فقط.",
+                        "ملاحظة صادقة: لأسباب أمان نظام أندرويد وGoogle، لا يمكن نسخ جلسات الكوكيز المسجّلة داخل مواقع الطرف الثالث أو تسجيل دخول Google عبر إعادة التثبيت؛ تُستعاد جميع مفاتيحك وإعداداتك ومحادثاتك وتبويباتك وحساباتك المحفوظة فوراً عند دخولك بنفس الحساب.",
                         color = Color(0xFFFBBF24),
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp
+                        fontSize = 10.5.sp,
+                        lineHeight = 15.sp
                     )
 
                     if (googleAcc == null) {
@@ -21658,9 +22622,13 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
                                 enabled = !working,
                                 onClick = {
                                     working = true
-                                    statusText = "جاري حفظ البيانات في Google Drive..."
+                                    statusText = "جاري حفظ النسخة الكاملة في Google Drive..."
                                     scope.launch {
-                                        val res = CloudSyncManager.backupToGoogleDrive(context)
+                                        val res = CloudSyncManager.backupToGoogleDrive(
+                                            context = context,
+                                            includeSecrets = includeSecrets,
+                                            passphrase = backupPassphrase
+                                        )
                                         working = false
                                         statusText = res.message
                                         lastSyncMs = CloudSyncManager.getLastSyncTimestamp(context)
@@ -21671,7 +22639,7 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
                             ) {
                                 Icon(Icons.Default.CloudUpload, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("رفع نسخة", fontSize = 12.sp)
+                                Text("رفع نسخة كاملة", fontSize = 11.5.sp)
                             }
                             OutlinedButton(
                                 enabled = !working,
@@ -21679,10 +22647,14 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
                                     working = true
                                     statusText = "جاري استعادة البيانات من Google Drive..."
                                     scope.launch {
-                                        val res = CloudSyncManager.restoreFromGoogleDrive(context)
+                                        val res = CloudSyncManager.restoreFromGoogleDrive(
+                                            context = context,
+                                            passphrase = backupPassphrase
+                                        )
                                         working = false
                                         statusText = res.message
                                         lastSyncMs = CloudSyncManager.getLastSyncTimestamp(context)
+                                        linkedAccounts = CloudSyncManager.loadLinkedGoogleAccounts(context)
                                         res.recoveryIntent?.let { driveConsentLauncher.launch(it) }
                                     }
                                 },
@@ -21690,7 +22662,7 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
                             ) {
                                 Icon(Icons.Default.CloudDownload, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("استعادة", fontSize = 12.sp)
+                                Text("استعادة", fontSize = 11.5.sp)
                             }
                         }
                     }
@@ -21818,8 +22790,8 @@ fun AdminControlScreen() {
     var uploadResult by remember { mutableStateOf<String?>(null) }
 
     var forceUpdateEnabled by remember { mutableStateOf(true) }
-    var minVersionCodeText by remember { mutableStateOf("10021") }
-    var latestVersionName by remember { mutableStateOf("1.9.8") }
+    var minVersionCodeText by remember { mutableStateOf("10022") }
+    var latestVersionName by remember { mutableStateOf("1.9.9") }
     var apkDownloadUrl by remember {
         mutableStateOf("https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.5-release.apk")
     }
@@ -26482,17 +27454,20 @@ import app.nasaqdeck.android.ui.theme.*
 data class PermissionSnapshot(
     val mediaGranted: Boolean,
     val cameraGranted: Boolean,
+    val microphoneGranted: Boolean,
     val notificationsGranted: Boolean,
     val overlayGranted: Boolean,
     val autoLockGranted: Boolean,
     val exactAlarmGranted: Boolean,
-    val installPackagesGranted: Boolean
+    val installPackagesGranted: Boolean,
+    val batteryExempt: Boolean = true
 ) {
-    val totalCount: Int = 7
+    val totalCount: Int = 8
     val grantedCount: Int
         get() = listOf(
             mediaGranted,
             cameraGranted,
+            microphoneGranted,
             notificationsGranted,
             overlayGranted,
             autoLockGranted,
@@ -26504,6 +27479,7 @@ data class PermissionSnapshot(
     val allMandatoryGranted: Boolean
         get() = mediaGranted &&
             cameraGranted &&
+            microphoneGranted &&
             notificationsGranted &&
             overlayGranted &&
             autoLockGranted &&
@@ -26511,12 +27487,15 @@ data class PermissionSnapshot(
             installPackagesGranted
 
     val runtimePermissionsMissing: Boolean
-        get() = !mediaGranted || !cameraGranted || !notificationsGranted
+        get() = !mediaGranted || !cameraGranted || !microphoneGranted || !notificationsGranted
 }
 
 object PermissionsGateHelper {
     fun runtimePermissionsList(): Array<String> {
-        val list = mutableListOf(Manifest.permission.CAMERA)
+        val list = mutableListOf(
+            Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             list.add(Manifest.permission.READ_MEDIA_VIDEO)
             list.add(Manifest.permission.READ_MEDIA_IMAGES)
@@ -26538,6 +27517,11 @@ object PermissionsGateHelper {
         val cameraGranted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val microphoneGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
 
         val notificationsGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -26570,14 +27554,21 @@ object PermissionsGateHelper {
             true
         }
 
+        val batteryExempt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            pm.isIgnoringBatteryOptimizations(context.packageName)
+        } else true
+
         return PermissionSnapshot(
             mediaGranted = mediaGranted,
             cameraGranted = cameraGranted,
+            microphoneGranted = microphoneGranted,
             notificationsGranted = notificationsGranted,
             overlayGranted = overlayGranted,
             autoLockGranted = autoLockGranted,
             exactAlarmGranted = exactAlarmGranted,
-            installPackagesGranted = installPackagesGranted
+            installPackagesGranted = installPackagesGranted,
+            batteryExempt = batteryExempt
         )
     }
 
@@ -26804,6 +27795,37 @@ fun PermissionsGateScreen(
                         }
                     }
                 }
+            ),
+            GatePermissionCardModel(
+                id = "microphone",
+                title = "8. صلاحية الميكروفون (المذكرة الصوتية المحلية)",
+                description = "تسمح بتسجيل المذكرات الصوتية محلياً (M4A) بدون إنترنت وتحويلها لنص.",
+                icon = Icons.Default.Mic,
+                granted = snapshot.microphoneGranted,
+                actionLabel = if (snapshot.microphoneGranted) "ممنوحة ✓" else "منح صلاحية الميكروفون",
+                secondaryLabel = if (!snapshot.microphoneGranted) "إعدادات التطبيق" else null,
+                onGrant = { singleRuntimeLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                onSecondary = { LockHelper.openAppDetailsSettings(context) }
+            ),
+            GatePermissionCardModel(
+                id = "battery_opt",
+                title = "استثناء توفير البطارية (موصى به جداً)",
+                description = "يمنع Android/MIUI من إغلاق المتصفح الذكي والمنبه العائم أثناء عملهما في الخلفية.",
+                icon = Icons.Default.BatteryChargingFull,
+                granted = snapshot.batteryExempt,
+                actionLabel = if (snapshot.batteryExempt) "مستثنى ✓" else "فتح استثناء البطارية",
+                onGrant = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:${context.packageName}")
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.onFailure { LockHelper.openAppDetailsSettings(context) }
+                    }
+                }
             )
         )
     }
@@ -26858,11 +27880,11 @@ fun PermissionsGateScreen(
                         )
 
                         Text(
-                            text = "لضمان عمل جميع الأدوات (قفل الشاشة، مشغل الفيديو، الماسح، المنبه، المؤقت العائم، والتحديث المباشر) بشكل كامل وبدون أي أخطاء، يلزم تفعيل الصلاحيات التالية مرة واحدة عند التثبيت:",
-                            fontSize = 12.sp,
+                            text = "تُمنح صلاحيات الكاميرا والوسائط والميكروفون والإشعارات بنافذة فورية داخل التطبيق، بينما يفرض نظام أندرويد فتح شاشة الإعدادات للصلاحيات الخاصة (الظهور العائم، إمكانية الوصول، المنبه الدقيق، وتثبيت التحديثات) لحماية المستخدم.",
+                            fontSize = 11.5.sp,
                             color = NasaqMuted,
                             textAlign = TextAlign.Center,
-                            lineHeight = 18.sp
+                            lineHeight = 17.sp
                         )
 
                         Row(
@@ -26909,9 +27931,9 @@ fun PermissionsGateScreen(
                                 Icon(Icons.Default.DoneAll, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    "منح صلاحيات الكاميرا والوسائط والإشعارات دفعة واحدة",
+                                    "منح الكاميرا والوسائط والميكروفون والإشعارات دفعة واحدة",
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
+                                    fontSize = 11.5.sp
                                 )
                             }
                         }
@@ -28541,23 +29563,34 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import app.nasaqdeck.android.cloud.CloudSyncManager
+import app.nasaqdeck.android.pro.ProAiProviderRouter
 import app.nasaqdeck.android.pro.ProContextDriftInspector
+import app.nasaqdeck.android.pro.ProGeminiClient
 import app.nasaqdeck.android.pro.ProHumanityInspector
 import app.nasaqdeck.android.pro.ProSecretsVault
 import app.nasaqdeck.android.pro.ProUnifiedDiagnostics
 import app.nasaqdeck.android.pro.SecretEntry
 import app.nasaqdeck.android.pro.browser.BrowserAgentRunStatus
+import app.nasaqdeck.android.pro.browser.BrowserDownloadStatus
 import app.nasaqdeck.android.pro.browser.ProBrowserAgentService
+import app.nasaqdeck.android.pro.browser.ProBrowserDownloads
 import app.nasaqdeck.android.pro.browser.ProBrowserManager
 import app.nasaqdeck.android.pro.browser.ProBrowserTraceRecorder
 import app.nasaqdeck.android.ui.theme.*
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 @Composable
-fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
+fun ProAiBrowserScreen(
+    onCloseBrowser: (() -> Unit)? = null,
+    onOpenSourceStudy: (() -> Unit)? = null
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
         ProBrowserManager.ensureInitialized(context)
+        ProBrowserDownloads.ensureLoaded(context)
     }
 
     val tabs by ProBrowserManager.tabsFlow.collectAsState()
@@ -28565,6 +29598,7 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
     val agentState by ProBrowserManager.agentStateFlow.collectAsState()
     val chatMessages by ProBrowserManager.chatFlow.collectAsState()
     val workingMemory by ProBrowserManager.memoryFlow.collectAsState()
+    val downloads by ProBrowserDownloads.downloadsFlow.collectAsState()
 
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
     var addressInput by remember(activeTab?.id, activeTab?.url) {
@@ -28574,6 +29608,14 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
     var panelExpanded by remember { mutableStateOf(false) }
     var panelTab by remember { mutableIntStateOf(0) } // 0=Chat, 1=Secrets/Identity, 2=Trace Inspector
     var showTabSwitcher by remember { mutableStateOf(false) }
+    var showDownloadsSheet by remember { mutableStateOf(false) }
+    var showKeyWizard by remember { mutableStateOf(false) }
+    var wizardKeyInput by remember { mutableStateOf("") }
+    var wizardBusy by remember { mutableStateOf(false) }
+    var wizardStatus by remember { mutableStateOf<String?>(null) }
+    val linkedGoogleEmails = remember(showKeyWizard, panelExpanded) {
+        CloudSyncManager.loadLinkedGoogleAccounts(context)
+    }
     var chromeFullscreen by remember { mutableStateOf(false) }
     var toastMsg by remember { mutableStateOf<String?>(null) }
 
@@ -28708,15 +29750,56 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
                             )
                         }
 
+                        // Quick AI Key Setup Wizard button
+                        IconButton(
+                            onClick = {
+                                showKeyWizard = !showKeyWizard
+                                showDownloadsSheet = false
+                                showTabSwitcher = false
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Key,
+                                contentDescription = "معالج مفاتيح الذكاء",
+                                tint = if (showKeyWizard) NasaqGold else NasaqMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+
+                        // Universal Downloads Manager button
+                        IconButton(
+                            onClick = {
+                                showDownloadsSheet = !showDownloadsSheet
+                                showKeyWizard = false
+                                showTabSwitcher = false
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            val activeDl = downloads.any { it.status == BrowserDownloadStatus.DOWNLOADING }
+                            Icon(
+                                Icons.Default.Download,
+                                contentDescription = "التنزيلات",
+                                tint = when {
+                                    activeDl -> Color(0xFF34D399)
+                                    showDownloadsSheet -> NasaqTeal
+                                    else -> NasaqMuted
+                                },
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+
                         // Fullscreen Chrome View Toggle
                         IconButton(
                             onClick = {
                                 chromeFullscreen = true
                                 showTabSwitcher = false
+                                showDownloadsSheet = false
+                                showKeyWizard = false
                                 panelExpanded = false
                                 toastMsg = "وضع ملء الشاشة (اضغط الأيقونة العائمة لإظهار الأدوات)"
                             },
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(28.dp)
                         ) {
                             Icon(
                                 Icons.Default.Fullscreen,
@@ -28817,6 +29900,189 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
                                 Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = Color(0xFFF87171), modifier = Modifier.size(16.dp))
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // 2b. Universal Downloads Manager Sheet (any file from any website + 1-tap SourceStudy bridge)
+        AnimatedVisibility(visible = showDownloadsSheet) {
+            Surface(color = Color(0xFF0C1628)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 240.dp)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("التنزيلات (${downloads.size}) — Downloads/NasaqDeck", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = NasaqTeal)
+                        TextButton(onClick = { showDownloadsSheet = false }, contentPadding = PaddingValues(0.dp)) {
+                            Text("إغلاق", fontSize = 11.sp, color = NasaqMuted)
+                        }
+                    }
+                    if (downloads.isEmpty()) {
+                        Text(
+                            "أي ملف تحمله من أي موقع (ZIP / APK / MP4 / PDF / كود) سيظهر هنا تلقائياً مع زر تحليل مباشر لمستكشف الأكواد.",
+                            fontSize = 11.sp,
+                            color = NasaqMuted
+                        )
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(downloads, key = { it.id }) { dl ->
+                                Surface(
+                                    color = Color(0xFF13203A),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                dl.fileName,
+                                                color = Color.White,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            val stColor = when (dl.status) {
+                                                BrowserDownloadStatus.COMPLETED -> Color(0xFF34D399)
+                                                BrowserDownloadStatus.DOWNLOADING -> NasaqGold
+                                                BrowserDownloadStatus.FAILED -> Color(0xFFF87171)
+                                            }
+                                            Text(
+                                                when (dl.status) {
+                                                    BrowserDownloadStatus.COMPLETED -> ProBrowserDownloads.formatBytes(dl.downloadedBytes)
+                                                    BrowserDownloadStatus.DOWNLOADING -> if (dl.progressPercent >= 0) "${dl.progressPercent}%" else "..."
+                                                    BrowserDownloadStatus.FAILED -> "فشل"
+                                                },
+                                                color = stColor,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        if (dl.status == BrowserDownloadStatus.DOWNLOADING) {
+                                            if (dl.progressPercent >= 0) {
+                                                LinearProgressIndicator(
+                                                    progress = { (dl.progressPercent / 100f).coerceIn(0f, 1f) },
+                                                    color = NasaqTeal,
+                                                    modifier = Modifier.fillMaxWidth().height(3.dp)
+                                                )
+                                            } else {
+                                                LinearProgressIndicator(color = NasaqTeal, modifier = Modifier.fillMaxWidth().height(3.dp))
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (dl.status == BrowserDownloadStatus.COMPLETED) {
+                                                TextButton(
+                                                    onClick = { ProBrowserDownloads.openDownloadedFile(context, dl) },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                                ) { Text("فتح", fontSize = 10.5.sp, color = Color(0xFF38BDF8)) }
+                                                if (dl.isAnalyzableCode && onOpenSourceStudy != null) {
+                                                    TextButton(
+                                                        onClick = {
+                                                            ProBrowserDownloads.resolveReadableUri(context, dl)?.let { uri ->
+                                                                ProBrowserDownloads.requestAnalyzeInSourceStudy(uri)
+                                                                showDownloadsSheet = false
+                                                                onOpenSourceStudy()
+                                                            }
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                                    ) { Text("تحليل الأكواد", fontSize = 10.5.sp, color = Color(0xFFC4B5FD), fontWeight = FontWeight.Bold) }
+                                                }
+                                            }
+                                            TextButton(
+                                                onClick = { ProBrowserDownloads.deleteItem(context, dl.id) },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                            ) { Text("حذف", fontSize = 10.5.sp, color = Color(0xFFF87171)) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2c. Quick AI Key Setup & Auto-Capture Wizard (honest alternative to prohibited CAPTCHA/auto-signup scraping)
+        AnimatedVisibility(visible = showKeyWizard) {
+            Surface(color = Color(0xFF14182D)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("معالج إضافة مفاتيح الذكاء السريع (احفظ مفتاحاً احتياطياً!)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = NasaqGold)
+                        TextButton(onClick = { showKeyWizard = false }, contentPadding = PaddingValues(0.dp)) {
+                            Text("إغلاق", fontSize = 11.sp, color = NasaqMuted)
+                        }
+                    }
+                    Text(
+                        "افتح صفحة المفاتيح الرسمية للمزود بضغطة واحدة، أنشئ/انسخ المفتاح ثم الصقه هنا لحفظه وفحصه فوراً في الخزنة (لا يمكن تجاوز CAPTCHA/2FA للتسجيل التلقائي).",
+                        fontSize = 10.sp,
+                        color = NasaqMuted,
+                        lineHeight = 14.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        listOf(
+                            "Gemini" to "https://aistudio.google.com/apikey",
+                            "Groq (مجاني سريع)" to "https://console.groq.com/keys",
+                            "OpenRouter" to "https://openrouter.ai/keys",
+                            "DeepSeek" to "https://platform.deepseek.com/api_keys",
+                            "OpenAI" to "https://platform.openai.com/api-keys"
+                        ).forEach { (name, url) ->
+                            AssistChip(
+                                onClick = {
+                                    ProBrowserManager.createTab(context, url, switchTo = true, desktopMode = true)
+                                    showKeyWizard = false
+                                    toastMsg = "تم فتح لوحة مفاتيح $name — انسخ المفتاح ثم اضغط لصق في المعالج ✓"
+                                },
+                                label = { Text(name, fontSize = 10.sp) }
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = wizardKeyInput,
+                            onValueChange = { wizardKeyInput = it },
+                            placeholder = { Text("الصق مفتاح API (AIza / AQ. / gsk_ / sk-or- / sk-...)", fontSize = 10.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            enabled = !wizardBusy && wizardKeyInput.trim().length >= 16,
+                            onClick = {
+                                val raw = wizardKeyInput.trim()
+                                wizardBusy = true
+                                wizardStatus = "جاري الحفظ وفحص الاتصال..."
+                                scope.launch {
+                                    ProSecretsVault.addOrActivateGeminiKey(context, raw)
+                                    val (ok, msg) = ProGeminiClient.verifyApiKey(context, raw, "")
+                                    wizardBusy = false
+                                    wizardStatus = msg
+                                    if (ok) wizardKeyInput = ""
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = NasaqTeal, contentColor = Color(0xFF041311))
+                        ) {
+                            Text(if (wizardBusy) "..." else "حفظ وفحص", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    wizardStatus?.let { st ->
+                        Text(st, fontSize = 10.sp, color = Color(0xFF5EEAD4))
                     }
                 }
             }
@@ -29440,7 +30706,7 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
                     }
                 }
 
-                // Quick Preset Chips (only when idle & collapsed for clean UI)
+                // Quick Preset & Multi-Account Chips (only when idle & collapsed for clean UI)
                 if (!panelExpanded && agentState.status != BrowserAgentRunStatus.RUNNING) {
                     Row(
                         modifier = Modifier
@@ -29457,6 +30723,12 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
                             SuggestionChip(
                                 onClick = { activeTab?.let { ProBrowserManager.navigate(it.id, url) } },
                                 label = { Text(name, fontSize = 10.5.sp) }
+                            )
+                        }
+                        linkedGoogleEmails.take(4).forEach { acc ->
+                            SuggestionChip(
+                                onClick = { copyText("إيميل Google", acc.email) },
+                                label = { Text("✉ ${acc.label.ifBlank { acc.email.substringBefore('@') }}", fontSize = 10.sp) }
                             )
                         }
                     }
@@ -30109,6 +31381,8 @@ import androidx.compose.ui.unit.sp
 import app.nasaqdeck.android.pro.ProAiProviderRouter
 import app.nasaqdeck.android.pro.ProAiStorage
 import app.nasaqdeck.android.pro.ProSecretsVault
+import app.nasaqdeck.android.pro.browser.ProBrowserDownloads
+import app.nasaqdeck.android.pro.browser.ProBrowserManager
 import app.nasaqdeck.android.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -30592,6 +31866,25 @@ fun SourceStudyScreen(onBack: () -> Unit) {
         }
     }
 
+    // Auto-import file handed over from Browser Download Manager ("تحليل في مستكشف الأكواد")
+    LaunchedEffect(Unit) {
+        val pendingUri = ProBrowserDownloads.consumePendingSourceStudyUri() ?: return@LaunchedEffect
+        isImporting = true
+        val res = if (queryDisplayName(context, pendingUri).lowercase().endsWith(".zip")) {
+            importSourceZip(context, pendingUri)
+        } else {
+            importIndividualSourceFiles(context, listOf(pendingUri))
+        }
+        importedFiles = res.files
+        selectedFilePath = res.files.firstOrNull()?.path
+        statusMessage = "من مدير التنزيلات: ${res.statusMessage}"
+        isBinaryWarning = res.rejectedBinaryWarning
+        auditEntries = res.auditEntries
+        lastImportLabel = res.sourceLabel
+        isImporting = false
+        activeTab = if (res.rejectedBinaryWarning && res.files.isEmpty()) 3 else 0
+    }
+
     fun askAiStudy(promptToSend: String) {
         val clean = promptToSend.trim()
         if (clean.isBlank() || isAskingAi) return
@@ -30817,6 +32110,32 @@ fun SourceStudyScreen(onBack: () -> Unit) {
                                         "الحجم النصي الكلي: ~$totalKb KB"
                                     )
                                 )
+                                Spacer(Modifier.height(8.dp))
+                                Button(
+                                    onClick = {
+                                        val brief = buildString {
+                                            append("المصدر: ${lastImportLabel.ifBlank { "مشروع مستورد" }} | ")
+                                            append("الملفات (${importedFiles.size}): ${importedFiles.take(18).joinToString(", ") { it.path }}")
+                                            if (summary.permissions.isNotEmpty()) append(" | الصلاحيات: ${summary.permissions.take(10).joinToString(", ")}")
+                                            if (summary.dependencies.isNotEmpty()) append(" | المكتبات: ${summary.dependencies.take(8).joinToString(", ")}")
+                                        }.take(950)
+                                        val session = ProAiStorage.getOrCreateActiveSession(context)
+                                        ProAiStorage.updateSessionWorkingMemory(
+                                            context,
+                                            session.id,
+                                            mapOf("ملخص_تحليل_الأكواد" to brief)
+                                        )
+                                        ProBrowserManager.updateMemory(mapOf("ملخص_تحليل_الأكواد" to brief))
+                                        statusMessage = "تم إرسال ملخص التحليل إلى الذاكرة المشتركة للمتصفح والعائم ✓"
+                                        isBinaryWarning = false
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED), contentColor = Color.White),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.Hub, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("مشاركة التحليل مع المتصفح الذكي والمساعد العائم", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                             if (summary.permissions.isNotEmpty()) {
                                 item {
@@ -33061,6 +34380,8 @@ fun NasaqDeckTheme(content: @Composable () -> Unit) {
     <cache-path name="apk_updates" path="updates/" />
     <files-path name="internal_updates" path="updates/" />
     <files-path name="private_videos" path="private_videos/" />
+    <external-files-path name="browser_downloads" path="Download/NasaqDeck/" />
+    <files-path name="internal_browser_downloads" path="NasaqDeck/" />
 </paths>
 
 
@@ -37567,6 +38888,9 @@ jobs:
           if [ -f exports/NasaqDeck-All-Code-Full.txt ]; then
             cp exports/NasaqDeck-All-Code-Full.txt dist-apk/exports/NasaqDeck-All-Code-Full.txt
           fi
+          if [ -f exports/NasaqDeck-Pro-Code-Full.txt ]; then
+            cp exports/NasaqDeck-Pro-Code-Full.txt dist-apk/exports/NasaqDeck-Pro-Code-Full.txt
+          fi
           if [ -f exports/EXPORT-INFO.txt ]; then
             cp exports/EXPORT-INFO.txt dist-apk/exports/EXPORT-INFO.txt
           fi
@@ -37619,6 +38943,7 @@ jobs:
             - **نسخة Pro (نفس الاسم `نَسَق دِك | NasaqDeck` ونفس الحزمة `app.nasaqdeck.android` + الدائرة العائمة الذكية Gemini AI):** `NasaqDeck-Pro-v${{ env.APP_VERSION_NAME }}-release.apk`
             - **النسخة العادية المعتمدة لمتجر APKPure (موقّعة بمفتاح Release):** `NasaqDeck-v${{ env.APP_VERSION_NAME }}-release.apk` (`app.nasaqdeck.android`)
             - **تطبيق المطور المستقل (للإدارة وإرسال الإشعارات والتحديث الإجباري فقط — لا يُرفع للمتجر):** `NasaqDeck-Admin-v${{ env.APP_VERSION_NAME }}-release.apk` (`app.nasaqdeck.admin`)
+            - **ملف أكواد نسخة Pro فقط المُتحقّق منه بـ SHA-256:** `NasaqDeck-Pro-Code-Full.txt`
             - **ملف الأكواد الكامل المُتحقّق منه بـ SHA-256:** `NasaqDeck-All-Code-Full.txt` و `EXPORT-INFO.txt`
             - **بصمة التوقيع:** `${{ env.APK_SHA256 }}`
             - **حزمة التجربة فقط (لا تُرفع للمتجر):** `NasaqDeck-v${{ env.APP_VERSION_NAME }}-debug.apk`
@@ -37675,4 +39000,4 @@ jobs:
         uses: actions/deploy-pages@v4
 
 
-# === END OF EXPORT (files=98, bodyBytes=1878009, sha256=b1f39d868d9a4cf4739079654ee28a15440e2ef4e4521334bacc0e5193a48a3f) ===
+# === END OF EXPORT (files=99, bodyBytes=1950068, sha256=8232051acba1ccf87e20bad8130b30f0188b7387f42c282ee896e4965bf4f3da) ===
