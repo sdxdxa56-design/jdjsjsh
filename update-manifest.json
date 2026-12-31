@@ -4,5 +4,5 @@
   "latestVersionName": "1.9.8",
   "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.8-release.apk",
   "apkpureStoreUrl": "https://apkpure.com/ar/p/app.nasaqdeck.android",
-  "releaseNotes": "إصدار v1.9.8 (10021): اختصار إعدادات الشبكة المخفية 4G/5G، محادثة موحّدة بين العائم والمتصفح مع 100 خطوة واستئناف بالخلفية، تقوية منبه المهام بـ setAlarmClock وخدمة الرنين المستمر، إصلاح إرسال التحديث الإجباري، مزامنة Google Drive appDataFolder، مدقق فجوة المهمة وزر نسخ جميع التقارير."
+  "releaseNotes": "إصدار v1.9.8 (10021): تسجيل صوتي محلي حقيقي (M4A) بدون سحابة، فاحص شامل لـ12 ميزة، فاحص الانحراف والسياق العام لجميع المواقع مع أزرار وسم الخطأ اللحظي، إصلاح حلقات wait_ms وCopilot وgsi/transform وحماية url_bar وإحداثيات tap_xy، وتسمية إصدارات GitHub ديناميكياً مع إرفاق ملف الأكواد الكامل."
 }
