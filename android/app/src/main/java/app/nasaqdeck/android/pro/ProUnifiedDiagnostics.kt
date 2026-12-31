@@ -239,6 +239,8 @@ object ProUnifiedDiagnostics {
             appendLine()
             appendLine(formatTaskGapAuditReport(context))
             appendLine()
+            appendLine(ProContextDriftInspector.formatReport(context))
+            appendLine()
             appendLine(TempDiagnosticsInspector.buildFormattedReport(context))
             appendLine()
             appendLine(ProHumanityInspector.formatCopyableReport(context))

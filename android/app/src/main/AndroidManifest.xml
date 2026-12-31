@@ -5,6 +5,16 @@
     <!-- Keep minSdk 21 for core tools; Firebase Auth is runtime-guarded for Android 6.0+ (API 23+) -->
     <uses-sdk tools:overrideLibrary="com.google.firebase.auth" />
 
+    <!-- Android 11+ package visibility so SpeechRecognizer & system speech input work reliably -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+    </queries>
+
     <!-- Camera (Feature 3: Zero-save live OCR scanner) -->
     <uses-feature
         android:name="android.hardware.camera"

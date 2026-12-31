@@ -15,6 +15,7 @@ import app.nasaqdeck.android.MainActivity
 import app.nasaqdeck.android.NasaqApplication
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
 import app.nasaqdeck.android.pro.ProAiStorage
+import app.nasaqdeck.android.pro.ProContextDriftInspector
 import app.nasaqdeck.android.pro.ProGeminiClient
 import app.nasaqdeck.android.pro.ProUnifiedDiagnostics
 import kotlinx.coroutines.CancellationException
@@ -353,6 +354,9 @@ class ProBrowserAgentService : Service() {
             var repeatedActionStreak = 0
             var lastFillFailSig = ""
             var repeatedFillFailStreak = 0
+            var consecutiveWaitStreak = 0
+            var totalWaitCount = 0
+            var copilotDelegationWarned = false
 
             try {
                 for (step in startStep..maxSteps) {
@@ -380,10 +384,20 @@ class ProBrowserAgentService : Service() {
                     lastUrl = dom.url
                     visitedTabSummaries[dom.tabId] = "${dom.title.take(45)} (${dom.url.take(80)})" +
                         if (dom.elementCount > 0) " [${dom.elementCount} عنصر]" else ""
+                    ProContextDriftInspector.observeContext(
+                        context = applicationContext,
+                        goal = goal,
+                        currentUrl = dom.url,
+                        visitedUrls = visitedTabSummaries.values.toList()
+                    )
 
                     // Stop immediately if Google blocks embedded WebView login (saves quota & gives honest Chrome fallback)
                     if (ProBrowserManager.isGoogleSignInRejectedUrl(dom.url)) {
-                        val msg = "حظرت Google تسجيل الدخول داخل المتصفح المدمج (سياسة أمان WebView). اضغط «فتح في Chrome» بالبنر العلوي وسجّل دخولك هناك مع الدائرة العائمة، أو استخدم مفتاح API / موقعاً آخر هنا."
+                        val msg = "حظرت Google تسجيل الدخول داخل المتصفح المدمج (سياسة أمان WebView / GSI). اضغط «فتح في Chrome» بالبنر العلوي وسجّل دخولك هناك مع الدائرة العائمة، أو استخدم مفتاح API / موقعاً آخر هنا."
+                        ProContextDriftInspector.recordEvent(
+                            applicationContext, "GSI_BLOCK_LOOP", "ERROR", dom.url, goal,
+                            "تم إيقاف المهمة فوراً عند صفحة حظر تسجيل دخول Google (${dom.url})."
+                        )
                         ProBrowserTraceRecorder.recordNotice(applicationContext, runId, step, "GOOGLE_WEBVIEW_BLOCK", dom.url)
                         ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "⚠ $msg", stepIndex = step))
                         ProBrowserManager.updateAgentState {
@@ -560,10 +574,20 @@ class ProBrowserAgentService : Service() {
                     for (act in actions) {
                         val aType = act.type.lowercase().trim()
                         if (aType == "done") {
-                            // Hard anti-hallucination guard: never allow claiming completion right after repeated failed fills/actions!
-                            if (consecutiveFillErrors >= 2 || (lastRealDomActionFailed && !hadRealDomSuccessAfterFail && failureEvents.isNotEmpty())) {
-                                val failHint = failureEvents.takeLast(2).joinToString(" | ").ifBlank { "فشل الإدخال/النقر" }
-                                val honestMsg = "⚠ تعذر إكمال المهمة فعلياً — تم منع الإعلان الكاذب عن النجاح بعد فشل الإجراءات على الصفحة ($failHint). يرجى مراجعة المتصفح أو المحاولة بطريقة أخرى."
+                            val copilotDoneWithoutRead = (aiResp.replyText + " " + act.text.orEmpty()).let {
+                                it.contains("كوبايليت") || it.contains("copilot", ignoreCase = true)
+                            } && totalWaitCount >= 3
+                            // Hard anti-hallucination guard: never allow claiming completion right after repeated failed fills or passive wait loops!
+                            if (consecutiveFillErrors >= 2 || copilotDoneWithoutRead || (lastRealDomActionFailed && !hadRealDomSuccessAfterFail && failureEvents.isNotEmpty())) {
+                                val failHint = when {
+                                    copilotDoneWithoutRead -> "انتظرت جلسة Copilot ($totalWaitCount مرة) دون قراءة الملفات مباشرة"
+                                    else -> failureEvents.takeLast(2).joinToString(" | ").ifBlank { "فشل الإدخال/النقر" }
+                                }
+                                ProContextDriftInspector.recordEvent(
+                                    applicationContext, "UNVERIFIED_DONE", "ERROR", dom.url, goal,
+                                    "تم منع إعلان النجاح غير المُثبت: $failHint"
+                                )
+                                val honestMsg = "⚠ تعذر إكمال المهمة فعلياً — تم منع الإعلان غير المثبت عن النجاح ($failHint). يرجى فتح الصفحة أو توجيه الوكيل لقراءة الملفات مباشرة."
                                 ProBrowserTraceRecorder.recordNotice(applicationContext, runId, step, "HALLUCINATED_DONE_BLOCKED", failHint)
                                 ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = honestMsg, stepIndex = step))
                                 ProBrowserManager.updateAgentState {
@@ -620,6 +644,90 @@ class ProBrowserAgentService : Service() {
                         }
 
                         updateProgressNotification(step, maxSteps, act.label.ifBlank { act.type })
+
+                        // Hard Repo-Duplication Guard: block creating a NEW GitHub repo when an existing linked repo is already in session
+                        if (aType in setOf("navigate_url", "open_tab", "click")) {
+                            val (risky, riskReason) = ProContextDriftInspector.isNewRepoCreationRisk(
+                                applicationContext, goal, act.url.orEmpty(), act.label
+                            )
+                            if (risky) {
+                                ProContextDriftInspector.recordEvent(
+                                    applicationContext, "REPO_DUPLICATION_RISK", "ERROR", dom.url, goal,
+                                    riskReason ?: "محاولة إنشاء مستودع جديد مع وجود مستودع مرتبط"
+                                )
+                                val blockMsg = "⛔ تم منع إنشاء مستودع GitHub جديد: ${riskReason.orEmpty()}. استمر داخل المستودع المرتبط أو اطلب صراحةً «أنشئ مستودعاً جديداً»."
+                                ProBrowserTraceRecorder.recordAction(
+                                    applicationContext, runId, step, aType, act.label.ifBlank { act.url.orEmpty() },
+                                    false, "REPO_DUPLICATION_BLOCKED", "GUARD", 0L, dom.domHash, dom.domHash,
+                                    details = riskReason.orEmpty()
+                                )
+                                logs.add(blockMsg)
+                                ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "⏸ $blockMsg", stepIndex = step))
+                                ProBrowserManager.updateAgentState {
+                                    it.copy(
+                                        status = BrowserAgentRunStatus.PAUSED_USER_HELP,
+                                        statusMessage = "مُنع إنشاء مستودع جديد مكرر",
+                                        pauseReason = blockMsg
+                                    )
+                                }
+                                sendCompletionAlert("⛔ حارس منع تكرار المستودع", blockMsg)
+                                finalStatus = "PAUSED_USER_HELP"
+                                finalSummary = blockMsg
+                                pausedForHelp = true
+                                stopNow = true
+                                break
+                            }
+                        }
+
+                        // Hard Copilot-delegation & excessive wait_ms circuit breaker (stops 24x wait loops like B-26070f!)
+                        if (aType == "wait_ms") {
+                            consecutiveWaitStreak++
+                            totalWaitCount++
+                            val waitingForCopilot = (act.label + " " + aiResp.replyText).let {
+                                it.contains("كوبايليت") || it.contains("copilot", ignoreCase = true)
+                            }
+                            if (waitingForCopilot && !copilotDelegationWarned) {
+                                copilotDelegationWarned = true
+                                ProContextDriftInspector.recordEvent(
+                                    applicationContext, "COPILOT_DELEGATION", "WARN", dom.url, goal,
+                                    "حاول الوكيل انتظار GitHub Copilot بدلاً من قراءة الملفات مباشرة من DOM."
+                                )
+                            }
+                            if (consecutiveWaitStreak >= 3 || (waitingForCopilot && consecutiveWaitStreak >= 2)) {
+                                ProContextDriftInspector.recordEvent(
+                                    applicationContext, "EXCESSIVE_WAIT_LOOP", "ERROR", dom.url, goal,
+                                    "تكرّر الانتظار wait_ms $consecutiveWaitStreak مرات متتالية (الإجمالي=$totalWaitCount) دون تقدم."
+                                )
+                                val waitStopMsg = if (waitingForCopilot) {
+                                    "⛔ تم إيقاف انتظار GitHub Copilot — يجب قراءة ملفات المستودع مباشرة من روابط الملفات وليس انتظار مساعد ذكاء خارجي. وجّه الوكيل لفتح الملف المطلوب مباشرة."
+                                } else {
+                                    "⛔ تم إيقاف حلقة الانتظار المتكرر (wait_ms × $consecutiveWaitStreak) لأن الصفحة لم تتغير. راجع التبويب الحالي أو أعطِ توجيهاً مباشراً."
+                                }
+                                ProBrowserTraceRecorder.recordAction(
+                                    applicationContext, runId, step, "wait_ms", act.label.ifBlank { "wait_ms" },
+                                    false, "WAIT_LOOP_BLOCKED", "BREAKER", 0L, dom.domHash, dom.domHash,
+                                    details = "streak=$consecutiveWaitStreak total=$totalWaitCount copilot=$waitingForCopilot"
+                                )
+                                logs.add(waitStopMsg)
+                                ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "⏸ $waitStopMsg", stepIndex = step))
+                                ProBrowserManager.updateAgentState {
+                                    it.copy(
+                                        status = BrowserAgentRunStatus.PAUSED_USER_HELP,
+                                        statusMessage = "توقف: حلقة انتظار متكرر",
+                                        pauseReason = waitStopMsg
+                                    )
+                                }
+                                sendCompletionAlert("⏸ أُوقفت حلقة الانتظار المتكرر", waitStopMsg)
+                                finalStatus = "PAUSED_USER_HELP"
+                                finalSummary = waitStopMsg
+                                pausedForHelp = true
+                                stopNow = true
+                                break
+                            }
+                        } else if (aType != "save_memory") {
+                            consecutiveWaitStreak = 0
+                        }
+
                         // Hard anti-scroll-loop breaker: if scrolling same direction stayed stuck twice, jump to top and warn model
                         var effectiveAct = act
                         var loopJumpNote = ""

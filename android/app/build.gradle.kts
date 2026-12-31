@@ -23,8 +23,8 @@ android {
         applicationId = "app.nasaqdeck.android"
         minSdk = 21
         targetSdk = 35
-        versionCode = 10020
-        versionName = "1.9.7"
+        versionCode = 10021
+        versionName = "1.9.8"
 
         multiDexEnabled = true
         vectorDrawables {

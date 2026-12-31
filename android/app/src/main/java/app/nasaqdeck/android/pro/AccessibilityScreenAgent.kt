@@ -592,10 +592,23 @@ object AccessibilityScreenAgent {
         return false
     }
 
+    private fun sanitizeNormCoord(raw: Float, maxPx: Int): Pair<Float, Boolean> {
+        if (raw.isNaN() || raw.isInfinite()) return 0.5f to true
+        if (raw > 1.5f && maxPx > 0) {
+            return (raw / maxPx.toFloat()).coerceIn(0.01f, 0.99f) to true
+        }
+        if (raw < 0f || raw > 1.0f) {
+            return raw.coerceIn(0.01f, 0.99f) to true
+        }
+        return raw.coerceIn(0.01f, 0.99f) to false
+    }
+
     suspend fun tapNormalized(xNorm: Float, yNorm: Float): Boolean {
         val service = SleepLockAccessibilityService.instance ?: return false
-        val x = (xNorm.coerceIn(0.01f, 0.99f)) * lastScreenWidth
-        val y = (yNorm.coerceIn(0.01f, 0.99f)) * lastScreenHeight
+        val (nx, _) = sanitizeNormCoord(xNorm, lastScreenWidth)
+        val (ny, _) = sanitizeNormCoord(yNorm, lastScreenHeight)
+        val x = nx * lastScreenWidth
+        val y = ny * lastScreenHeight
         return tapAbsolute(service, x, y, durationMs = 110L)
     }
 
@@ -603,9 +616,21 @@ object AccessibilityScreenAgent {
         val t0 = System.currentTimeMillis()
         val service = SleepLockAccessibilityService.instance
             ?: return ActionExecResult(false, "CHECK", "NO_SERVICE", "Accessibility service disconnected")
+        val (nx, xBad) = sanitizeNormCoord(xNorm, lastScreenWidth)
+        val (ny, yBad) = sanitizeNormCoord(yNorm, lastScreenHeight)
+        if (xBad || yBad) {
+            ProContextDriftInspector.recordEvent(
+                context = context,
+                code = "INVALID_TAP_COORD",
+                severity = "WARN",
+                url = "floating_ai",
+                goal = "",
+                detail = "إحداثيات tap_xy خام/خارج النطاق ($xNorm, $yNorm) -> صُحّحت إلى (${"%.2f".format(java.util.Locale.US, nx)}, ${"%.2f".format(java.util.Locale.US, ny)})"
+            )
+        }
         val hashBefore = quickScreenHash(context)
-        val x = (xNorm.coerceIn(0.01f, 0.99f)) * lastScreenWidth
-        val y = (yNorm.coerceIn(0.01f, 0.99f)) * lastScreenHeight
+        val x = nx * lastScreenWidth
+        val y = ny * lastScreenHeight
         val ok = tapAbsolute(service, x, y, durationMs = 110L)
         delay(380L)
         val hashAfter = quickScreenHash(context)
@@ -613,7 +638,8 @@ object AccessibilityScreenAgent {
             ok = ok,
             method = "GESTURE_TAP_XY",
             reasonCode = if (ok) "OK" else "GESTURE_CANCELLED",
-            details = "norm=(${"%.2f".format(java.util.Locale.US, xNorm)},${"%.2f".format(java.util.Locale.US, yNorm)})",
+            details = "norm=(${"%.2f".format(java.util.Locale.US, nx)},${"%.2f".format(java.util.Locale.US, ny)})" +
+                if (xBad || yBad) " [clamped from $xNorm,$yNorm]" else "",
             tapX = x.toInt(),
             tapY = y.toInt(),
             screenHashBefore = hashBefore,
@@ -692,6 +718,35 @@ object AccessibilityScreenAgent {
             ?: return ActionExecResult(false, "CHECK", "NO_SERVICE", "Accessibility service disconnected")
         val snap = lastNodes[nodeId]
             ?: return ActionExecResult(false, "LOOKUP", "NODE_NOT_FOUND", "node_id=$nodeId not found in ${lastNodes.size} nodes")
+
+        // Guard Chrome/browser address bar (url_bar / omnibox) against accidental login/form typing!
+        val vidLow = snap.viewId.orEmpty().lowercase()
+        val hintLow = snap.hint.orEmpty().lowercase()
+        val isAddressBar = vidLow.contains("url_bar") || vidLow.contains("omnibox") ||
+            vidLow.contains("location_bar") || vidLow.contains("address_bar") ||
+            hintLow.contains("اكتب عنوان url") || hintLow.contains("type a url") || hintLow.contains("search or type")
+        val looksLikeUrlOrIp = text.startsWith("http://", true) || text.startsWith("https://", true) ||
+            Regex("""^(\d{1,3}\.){3}\d{1,3}(:\d+)?(/.*)?$""").matches(text.trim()) ||
+            (text.contains('.') && !text.contains(' ') && text.length >= 5)
+        if (isAddressBar && (isSecret || !looksLikeUrlOrIp)) {
+            ProContextDriftInspector.recordEvent(
+                context = context,
+                code = "URL_BAR_FILL_GUARD",
+                severity = "WARN",
+                url = snap.text.orEmpty().ifBlank { snap.pkg },
+                goal = "",
+                detail = "مُنعت الكتابة داخل شريط عنوان المتصفح (id=${snap.viewId}) بدلاً من حقل الصفحة!"
+            )
+            return ActionExecResult(
+                ok = false,
+                method = "GUARD",
+                reasonCode = "URL_BAR_PROTECTED",
+                details = "Refused filling browser address bar (${snap.viewId}) with non-URL input. Use the webpage input field instead.",
+                tapX = snap.centerX.toInt(),
+                tapY = snap.centerY.toInt(),
+                durationMs = System.currentTimeMillis() - t0
+            )
+        }
 
         val hashBefore = quickScreenHash(context)
         val beforeText = snap.text.orEmpty()

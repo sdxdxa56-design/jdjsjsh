@@ -150,9 +150,23 @@ object TempDiagnosticsInspector {
             val am = context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
             am.canScheduleExactAlarms()
         } else true
+        val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        val voiceDirOk = runCatching {
+            val d = java.io.File(context.filesDir, "voice_memos_audio")
+            if (!d.exists()) d.mkdirs()
+            d.exists() && d.canWrite()
+        }.getOrDefault(false)
+        val speechSvcOk = runCatching {
+            android.speech.SpeechRecognizer.isRecognitionAvailable(context)
+        }.getOrDefault(false)
+        val telephonyOk = runCatching {
+            context.getSystemService(Context.TELEPHONY_SERVICE) != null
+        }.getOrDefault(false)
         val errorCount = events.count { it.level == "ERROR" || it.level == "FATAL_PREV" }
+        val voiceErrCount = events.count { (it.level == "ERROR" || it.level == "FATAL_PREV") && it.module.contains("VOICE", true) }
 
-        return listOf(
+        val checks = mutableListOf(
             ModuleHealthCheck(
                 "1. مشغل الفيديو وقفل الشاشة",
                 if (mediaPerm && lockOk) "PASS" else "WARN",
@@ -179,11 +193,85 @@ object TempDiagnosticsInspector {
                 "صلاحيات الشبكة والربط المباشر جاهزة"
             ),
             ModuleHealthCheck(
-                "6. الأخطاء المسجلة بالجلسة",
+                "6. المفكرة الصوتية المحلية (M4A + نص)",
+                when {
+                    voiceErrCount > 0 -> "FAIL"
+                    micOk && voiceDirOk -> "PASS"
+                    else -> "WARN"
+                },
+                "الميكروفون=${if (micOk) "ممنوح" else "ناقص"} | تخزين=${if (voiceDirOk) "جاهز" else "متعذر"} | تحويل لنص=${if (speechSvcOk) "متاح" else "غير متاح (يعمل M4A محلياً)"} | أخطاء=$voiceErrCount"
+            ),
+            ModuleHealthCheck(
+                "7. وضع الشبكة 4G/5G (RadioInfo)",
+                if (telephonyOk) "PASS" else "WARN",
+                if (telephonyOk) "واجهة الهاتف والشبكة جاهزة لاختصار 4G/5G" else "تعذر الوصول لخدمة الهاتف"
+            ),
+            ModuleHealthCheck(
+                "8. محلل المصادر الآمن (ZIP / TXT)",
+                "PASS",
+                "جاهز لتحليل المشاريع محلياً بدون رفع سحابي"
+            )
+        )
+
+        if (BuildConfig.IS_PRO_EDITION) {
+            val driftEvents = runCatching {
+                app.nasaqdeck.android.pro.ProContextDriftInspector.getEvents(context)
+            }.getOrDefault(emptyList())
+            val driftErrs = driftEvents.count { it.severity == "ERROR" }
+            val userMarks = driftEvents.count { it.severity == "USER_MARK" }
+            val linkedRepo = runCatching {
+                app.nasaqdeck.android.pro.ProContextDriftInspector.getLinkedRepo(context)
+            }.getOrNull() ?: "غير مرتبط"
+            val keys = runCatching {
+                app.nasaqdeck.android.pro.ProSecretsVault.loadGeminiKeys(context)
+            }.getOrDefault(emptyList())
+            val badKeys = keys.count { slot ->
+                slot.modelQuotas.values.any { it.status == "INVALID_KEY" }
+            }
+            val tabsCount = runCatching {
+                app.nasaqdeck.android.pro.browser.ProBrowserManager.tabsFlow.value.size
+            }.getOrDefault(0)
+            val a11yOk = LockHelper.isAccessibilityActive()
+
+            checks.add(
+                ModuleHealthCheck(
+                    "9. المتصفح الذكي وفاحص السياق العام (Pro)",
+                    when {
+                        driftErrs > 0 -> "FAIL"
+                        driftEvents.isNotEmpty() -> "WARN"
+                        else -> "PASS"
+                    },
+                    "تبويبات=$tabsCount | مستودع=$linkedRepo | انحرافات=${driftEvents.size} (خطأ=$driftErrs، وسوم=$userMarks)"
+                )
+            )
+            checks.add(
+                ModuleHealthCheck(
+                    "10. المساعد العائم Pro ومفاتيح الذكاء",
+                    when {
+                        keys.isEmpty() || badKeys == keys.size -> "FAIL"
+                        !overlayOk || !a11yOk || badKeys > 0 -> "WARN"
+                        else -> "PASS"
+                    },
+                    "ظهور عائم=$overlayOk | إمكانية وصول=$a11yOk | مفاتيح=${keys.size} (تالفة/403=$badKeys)"
+                )
+            )
+        }
+
+        checks.add(
+            ModuleHealthCheck(
+                "11. إصدار التطبيق وحالة التحديث",
+                "PASS",
+                "v${BuildConfig.VERSION_NAME} (code=${BuildConfig.VERSION_CODE}) — ارفع min_required_version_code لأكثر من ${BuildConfig.VERSION_CODE} للتحديث الإجباري"
+            )
+        )
+        checks.add(
+            ModuleHealthCheck(
+                "12. الأخطاء المسجلة بالجلسة",
                 if (errorCount == 0) "PASS" else "FAIL",
                 "$errorCount خطأ مسجل"
             )
         )
+        return checks
     }
 
     fun buildFormattedReport(context: Context): String {

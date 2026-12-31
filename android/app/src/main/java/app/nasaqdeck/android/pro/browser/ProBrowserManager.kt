@@ -161,7 +161,9 @@ object ProBrowserManager {
         val lower = url.orEmpty().lowercase()
         return lower.contains("accounts.google.com/v3/signin/rejected") ||
             lower.contains("accounts.google.com/signin/rejected") ||
-            lower.contains("/signin/rejected")
+            lower.contains("/signin/rejected") ||
+            lower.contains("accounts.google.com/gsi/transform") ||
+            lower.contains("accounts.google.com/gsi/")
     }
 
     fun openInExternalChrome(context: Context, url: String) {

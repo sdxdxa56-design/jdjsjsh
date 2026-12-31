@@ -71,8 +71,8 @@ fun AdminControlScreen() {
     var uploadResult by remember { mutableStateOf<String?>(null) }
 
     var forceUpdateEnabled by remember { mutableStateOf(true) }
-    var minVersionCodeText by remember { mutableStateOf("10020") }
-    var latestVersionName by remember { mutableStateOf("1.9.7") }
+    var minVersionCodeText by remember { mutableStateOf("10021") }
+    var latestVersionName by remember { mutableStateOf("1.9.8") }
     var apkDownloadUrl by remember {
         mutableStateOf("https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.5-release.apk")
     }

@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import app.nasaqdeck.android.pro.ProContextDriftInspector
 import app.nasaqdeck.android.pro.ProHumanityInspector
 import app.nasaqdeck.android.pro.ProSecretsVault
 import app.nasaqdeck.android.pro.ProUnifiedDiagnostics
@@ -570,6 +571,48 @@ fun ProAiBrowserScreen(onCloseBrowser: (() -> Unit)? = null) {
                                                 },
                                                 contentPadding = PaddingValues(horizontal = 6.dp)
                                             ) { Text("محادثة جديدة", fontSize = 10.5.sp, color = Color(0xFF34D399)) }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(bottom = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("📌 وسم خطأ:", fontSize = 9.5.sp, color = Color(0xFFFBBF24))
+                                        listOf("لخبط المشروع", "فتح مخزن جديد", "وقف ينتظر", "ما فهم طلبي").forEach { tag ->
+                                            Surface(
+                                                color = Color(0xFF332115),
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f)),
+                                                modifier = Modifier.clickable {
+                                                    val tabsSum = tabs.joinToString(" | ") { "${it.title.take(24)} (${it.url.take(45)})" }
+                                                    val memSum = workingMemory.entries.joinToString("; ") { "${it.key}=${it.value.take(40)}" }
+                                                    val stepsSum = chatMessages.takeLast(3).joinToString(" || ") {
+                                                        "${it.role}:${it.text.take(60)}${it.executionLog?.let { l -> " [$l]" }.orEmpty()}"
+                                                    }
+                                                    ProContextDriftInspector.markUserFeedback(
+                                                        context = context,
+                                                        tag = tag,
+                                                        note = "وسم يدوي من المستخدم أثناء العمل: $tag",
+                                                        currentUrl = activeTab?.url.orEmpty(),
+                                                        goal = agentState.goal,
+                                                        openTabsSummary = tabsSum,
+                                                        memorySummary = memSum,
+                                                        recentStepsSummary = stepsSum
+                                                    )
+                                                    toastMsg = "📌 تم تسجيل «$tag» في التقرير الموحّد ✓"
+                                                }
+                                            ) {
+                                                Text(
+                                                    tag,
+                                                    fontSize = 9.5.sp,
+                                                    color = Color(0xFFFDE68A),
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                )
+                                            }
                                         }
                                     }
                                     LazyColumn(

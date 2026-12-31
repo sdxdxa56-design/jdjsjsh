@@ -148,23 +148,23 @@ object ProGeminiClient {
 
         val geminiHistory = JSONArray()
         val textHistoryForOpenAi = StringBuilder()
-        history.takeLast(12).forEach { msg ->
+        history.takeLast(6).forEach { msg ->
             if (msg.text.isNotBlank()) {
                 val role = if (msg.role == "assistant") "model" else "user"
                 val contextPrefix = if (msg.role == "user" && !msg.screenContextLabel.isNullOrBlank()) {
-                    "[الشاشة أثناء الرسالة: ${msg.screenContextLabel}]\n"
+                    "[الشاشة أثناء الرسالة: ${msg.screenContextLabel.take(60)}]\n"
                 } else ""
                 val execSuffix = if (msg.role == "assistant" && !msg.executionLog.isNullOrBlank()) {
-                    "\n[نتيجة التنفيذ الفعلي على الشاشة: ${msg.executionLog}]"
+                    "\n[نتيجة التنفيذ الفعلي: ${msg.executionLog.take(180)}]"
                 } else ""
-                val combined = "$contextPrefix${msg.text}$execSuffix"
+                val combined = "$contextPrefix${msg.text.take(420)}$execSuffix"
                 geminiHistory.put(
                     JSONObject().apply {
                         put("role", role)
                         put("parts", JSONArray().put(JSONObject().put("text", combined)))
                     }
                 )
-                textHistoryForOpenAi.appendLine("${if (msg.role == "assistant") "المساعد" else "المستخدم"}: ${combined.take(260)}")
+                textHistoryForOpenAi.appendLine("${if (msg.role == "assistant") "المساعد" else "المستخدم"}: ${combined.take(200)}")
             }
         }
 
@@ -196,11 +196,11 @@ object ProGeminiClient {
             if (textHistoryForOpenAi.isNotBlank() && ProSecretsVault.getActiveGeminiKeySlot(context)?.provider != GeminiApiKeySlot.PROVIDER_GEMINI) {
                 appendLine()
                 appendLine("=== ملخص المحادثة السابقة ===")
-                appendLine(textHistoryForOpenAi.toString().take(2400))
+                appendLine(textHistoryForOpenAi.toString().take(1_400))
             }
             appendLine()
             appendLine("=== محتوى الشاشة الحالية (Accessibility Tree) ===")
-            appendLine(screen.formattedTree.take(14_500))
+            appendLine(screen.formattedTree.take(8_500))
         }
 
         val apiResult = ProAiProviderRouter.generate(
@@ -258,6 +258,8 @@ object ProGeminiClient {
    - لا ترجع بين تبويبين (GitHub ↔ Render) لنفس المعلومة؛ احفظها مرة واحدة وابقَ بالتبويب المستهدف.
    - إذا فشل `fill` مرتين (`FILL_ERROR`) أو تعذّر الإدخال، **ممنوع استدعاء `done`** — استدعِ `need_user_help` وأخبر المستخدم بصدق.
    - إذا ظهر `AT_BOTTOM` أو `SCREEN_UNCHANGED` لا تكرر نفس التمرير.
+   - **ممنوع انتظار مساعد ذكاء خارجي (مثل GitHub Copilot / كوبايليت) لقراءة الملفات!** افتح ملفات المستودع أو روابطها مباشرة واقرأ محتواها بنفسك من DOM أو `raw.githubusercontent.com`.
+   - **ممنوع إنشاء مستودع GitHub جديد (`github.com/new` أو `New repository`)** إذا كان هناك مستودع مرتبط بالمشروع بالفعل ولم يطلب المستخدم صراحةً إنشاء مستودع جديد.
 6. وضع القراءة فقط (إذا سأل المستخدم «ماذا ترى/اشرح/لا تنفذ»): أجب نصياً ولا تخرج أي أوامر.
 7. استخدم `need_user_help` عند: اختلاف المشروع المطلوب عن التبويب المفتوح، غموض الطلب، أو CAPTCHA/OTP/دفع. استخدم `done` فقط بعد تحقق المطلوب فعلياً.
 

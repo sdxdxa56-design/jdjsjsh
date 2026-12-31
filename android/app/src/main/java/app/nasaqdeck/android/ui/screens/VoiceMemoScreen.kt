@@ -7,7 +7,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -40,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
 import app.nasaqdeck.android.ui.theme.*
 import kotlinx.coroutines.delay
 import org.json.JSONArray
@@ -57,13 +63,23 @@ data class LocalVoiceMemo(
     val body: String,
     val languageCode: String,
     val durationSec: Int,
-    val createdAtMs: Long
+    val createdAtMs: Long,
+    val audioPath: String = ""
 )
 
 private object LocalVoiceMemoStore {
     private const val FILE_NAME = "voice_memos_local_v1.json"
+    private const val AUDIO_DIR_NAME = "voice_memos_audio"
 
     private fun storeFile(context: Context): File = File(context.filesDir, FILE_NAME)
+
+    fun audioDir(context: Context): File {
+        val dir = File(context.filesDir, AUDIO_DIR_NAME)
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    fun newAudioFile(context: Context): File = File(audioDir(context), "memo_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.m4a")
 
     fun load(context: Context): List<LocalVoiceMemo> {
         val f = storeFile(context)
@@ -81,7 +97,8 @@ private object LocalVoiceMemoStore {
                             body = o.optString("body", ""),
                             languageCode = o.optString("languageCode", "ar-SA"),
                             durationSec = o.optInt("durationSec", 0),
-                            createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis())
+                            createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis()),
+                            audioPath = o.optString("audioPath", "")
                         )
                     )
                 }
@@ -101,11 +118,14 @@ private object LocalVoiceMemoStore {
                     put("languageCode", m.languageCode)
                     put("durationSec", m.durationSec)
                     put("createdAtMs", m.createdAtMs)
+                    if (m.audioPath.isNotBlank()) put("audioPath", m.audioPath)
                 }
             )
         }
         runCatching {
             storeFile(context).writeText(arr.toString(), Charsets.UTF_8)
+        }.onFailure { err ->
+            TempDiagnosticsInspector.logError("VOICE_MEMO", "Failed saving local memo store", err)
         }
     }
 }
@@ -114,6 +134,7 @@ private object LocalVoiceMemoStore {
 @Composable
 fun VoiceMemoScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     var memos by remember { mutableStateOf(LocalVoiceMemoStore.load(context)) }
     var searchQuery by remember { mutableStateOf("") }
@@ -122,20 +143,161 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
     var draftTitle by remember { mutableStateOf("") }
     var draftCategory by remember { mutableStateOf("مقابلة") }
     var draftBody by remember { mutableStateOf("") }
+    var draftAudioPath by remember { mutableStateOf("") }
     var editingMemoId by remember { mutableStateOf<String?>(null) }
 
+    // Default to real local audio recording ("audio") so it ALWAYS works offline on every device.
+    // Users can also switch to live Speech-to-Text ("speech") anytime.
+    var recordMode by remember { mutableStateOf("audio") } // "audio" | "speech"
     var langCode by remember { mutableStateOf("ar-SA") } // ar-SA or en-US
     var isRecording by remember { mutableStateOf(false) }
     var livePartial by remember { mutableStateOf("") }
     var elapsedSec by remember { mutableIntStateOf(0) }
+    var micLevel by remember { mutableFloatStateOf(0f) }
     var recordingStartMs by remember { mutableLongStateOf(0L) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var isErrorMsg by remember { mutableStateOf(false) }
     var autoContinue by remember { mutableStateOf(true) }
 
-    val recognizerAvailable = remember { SpeechRecognizer.isRecognitionAvailable(context) }
+    var activeRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var activeAudioFile by remember { mutableStateOf<File?>(null) }
     var activeRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+
+    var playingMemoId by remember { mutableStateOf<String?>(null) }
+    var activePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    val recognizerAvailable = remember { SpeechRecognizer.isRecognitionAvailable(context) }
     val categories = remember { listOf("مقابلة", "اجتماع", "خبر", "مهمة", "فكرة", "عام") }
+
+    fun stopPlayback() {
+        runCatching {
+            activePlayer?.stop()
+            activePlayer?.release()
+        }
+        activePlayer = null
+        playingMemoId = null
+    }
+
+    fun playAudioFile(id: String, path: String) {
+        if (playingMemoId == id) {
+            stopPlayback()
+            return
+        }
+        stopPlayback()
+        val f = File(path)
+        if (!f.exists() || f.length() <= 0L) {
+            statusMsg = "ملف الصوت المحلي غير موجود أو فارغ."
+            isErrorMsg = true
+            return
+        }
+        runCatching {
+            val mp = MediaPlayer().apply {
+                setDataSource(f.absolutePath)
+                prepare()
+                setOnCompletionListener {
+                    playingMemoId = null
+                    runCatching { it.release() }
+                    if (activePlayer === it) activePlayer = null
+                }
+                start()
+            }
+            activePlayer = mp
+            playingMemoId = id
+        }.onFailure { err ->
+            TempDiagnosticsInspector.logError("VOICE_MEMO", "MediaPlayer failed for $path", err)
+            statusMsg = "تعذر تشغيل التسجيل: ${err.message ?: "خطأ غير معروف"}"
+            isErrorMsg = true
+            stopPlayback()
+        }
+    }
+
+    fun stopAudioRecorder(saveResult: Boolean) {
+        val rec = activeRecorder
+        val file = activeAudioFile
+        activeRecorder = null
+        activeAudioFile = null
+        isRecording = false
+        micLevel = 0f
+        if (rec != null) {
+            runCatching { rec.stop() }.onFailure { err ->
+                TempDiagnosticsInspector.logWarn("VOICE_MEMO", "MediaRecorder.stop warning: ${err.message}")
+            }
+            runCatching { rec.reset() }
+            runCatching { rec.release() }
+        }
+        if (saveResult && file != null && file.exists() && file.length() > 512L) {
+            draftAudioPath = file.absolutePath
+            val kb = (file.length() / 1024L).coerceAtLeast(1L)
+            statusMsg = "تم تسجيل الصوت محلياً ✓ (${kb}KB · ${elapsedSec}ث) — اضغط «حفظ في الهاتف» أو شغّله أدناه"
+            isErrorMsg = false
+            TempDiagnosticsInspector.log("VOICE_MEMO", "Audio recorded ok (${file.length()} bytes, ${elapsedSec}s)")
+        } else if (saveResult && file != null) {
+            runCatching { file.delete() }
+            statusMsg = "التسجيل قصير جداً أو لم يصل صوت من الميكروفون. تأكد من صلاحية الميكروفون ثم حاول مجدداً."
+            isErrorMsg = true
+        }
+    }
+
+    fun stopSpeechListening() {
+        autoContinue = false
+        isRecording = false
+        livePartial = ""
+        micLevel = 0f
+        mainHandler.removeCallbacksAndMessages(null)
+        runCatching {
+            activeRecognizer?.stopListening()
+            activeRecognizer?.cancel()
+            activeRecognizer?.destroy()
+        }
+        activeRecognizer = null
+    }
+
+    fun stopAnyRecording(saveAudio: Boolean = true) {
+        if (activeRecorder != null) stopAudioRecorder(saveResult = saveAudio)
+        if (activeRecognizer != null) stopSpeechListening()
+        isRecording = false
+        micLevel = 0f
+    }
+
+    fun startAudioRecorderInternal() {
+        stopPlayback()
+        stopAnyRecording(saveAudio = false)
+        val outFile = LocalVoiceMemoStore.newAudioFile(context)
+        runCatching {
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            recorder.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioEncodingBitRate(96_000)
+                setAudioSamplingRate(44_100)
+                setOutputFile(outFile.absolutePath)
+                prepare()
+                start()
+            }
+            activeRecorder = recorder
+            activeAudioFile = outFile
+            recordingStartMs = System.currentTimeMillis()
+            elapsedSec = 0
+            isRecording = true
+            statusMsg = "جاري التسجيل الصوتي محلياً داخل الهاتف... تحدّث الآن"
+            isErrorMsg = false
+            TempDiagnosticsInspector.log("VOICE_MEMO", "Started local M4A recording")
+        }.onFailure { err ->
+            runCatching { outFile.delete() }
+            isRecording = false
+            activeRecorder = null
+            activeAudioFile = null
+            TempDiagnosticsInspector.logError("VOICE_MEMO", "MediaRecorder start failed", err)
+            statusMsg = "تعذر تشغيل الميكروفون (${err.message ?: err.javaClass.simpleName}). تحقق من أن الميكروفون غير مستخدم في تطبيق آخر."
+            isErrorMsg = true
+        }
+    }
 
     val fallbackSpeechLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -156,37 +318,33 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, langCode)
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 putExtra(RecognizerIntent.EXTRA_PROMPT, if (langCode.startsWith("ar")) "تحدث الآن لتحويل صوتك إلى نص..." else "Speak now to transcribe...")
             }
             fallbackSpeechLauncher.launch(intent)
-        }.onFailure {
-            statusMsg = "لا يتوفر محرك تعرف على الصوت في هذا الجهاز. فعّل خدمة Google Speech أو اكتب يدوياً."
+        }.onFailure { err ->
+            TempDiagnosticsInspector.logError("VOICE_MEMO", "System speech fallback unavailable", err)
+            statusMsg = "لا يتوفر محرك تحويل صوت لنص في هذا الجهاز — استخدم وضع «تسجيل صوتي محلي» لأنه يعمل بدون أي خدمة خارجية."
             isErrorMsg = true
+            recordMode = "audio"
         }
     }
 
-    fun stopListening() {
-        autoContinue = false
-        isRecording = false
-        livePartial = ""
-        runCatching {
-            activeRecognizer?.stopListening()
-            activeRecognizer?.cancel()
-            activeRecognizer?.destroy()
-        }
-        activeRecognizer = null
-    }
-
-    fun startListeningInternal() {
+    fun startSpeechListeningInternal() {
+        stopPlayback()
+        stopAnyRecording(saveAudio = false)
         if (!recognizerAvailable) {
+            statusMsg = "خدمة التعرف على الصوت غير متاحة في الجهاز — تم التبديل لإدخال بديل (أو اختر «تسجيل صوتي محلي»)."
+            isErrorMsg = true
             launchSystemSpeechFallback()
             return
         }
-        runCatching {
-            activeRecognizer?.destroy()
+        val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+        if (recognizer == null) {
+            TempDiagnosticsInspector.logError("VOICE_MEMO", "createSpeechRecognizer returned null")
+            statusMsg = "تعذر تهيئة خدمة تحويل الصوت إلى نص — اختر «تسجيل صوتي محلي»."
+            isErrorMsg = true
+            return
         }
-        val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
         activeRecognizer = recognizer
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -194,42 +352,56 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, langCode)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langCode)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            // Do NOT force EXTRA_PREFER_OFFLINE=true because Arabic offline packs are missing on many devices
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
         }
 
+        fun scheduleRestart() {
+            mainHandler.postDelayed({
+                if (autoContinue && isRecording && activeRecognizer === recognizer) {
+                    runCatching { recognizer.startListening(intent) }.onFailure {
+                        isRecording = false
+                        autoContinue = false
+                    }
+                }
+            }, 550L)
+        }
+
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                statusMsg = if (langCode.startsWith("ar")) "جاري الاستماع محلياً... تحدّث بوضوح" else "Listening locally... speak clearly"
+                statusMsg = if (langCode.startsWith("ar")) "جاري الاستماع لتحويل الكلام إلى نص..." else "Listening to transcribe..."
                 isErrorMsg = false
             }
 
             override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onRmsChanged(rmsdB: Float) {
+                micLevel = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+            }
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() { micLevel = 0f }
 
             override fun onError(error: Int) {
+                livePartial = ""
+                micLevel = 0f
                 val msg = when (error) {
                     SpeechRecognizer.ERROR_AUDIO -> "تعذر التقاط الصوت من الميكروفون."
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "يلزم منح صلاحية الميكروفون أولاً."
-                    SpeechRecognizer.ERROR_NO_MATCH -> null
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null
+                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "خدمة الصوت مشغولة — أعد الضغط بعد لحظة."
                     SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                        "لم يتوفر نموذج صوت غير متصل للغة المختارة؛ جرّب التبديل أو استخدم الإدخال النظامي."
-                    else -> "توقف التعرف الصوتي (رمز $error)."
+                        "يلزم اتصال أو نموذج لغة لتحويل الصوت إلى نص. جرّب «تسجيل صوتي محلي» (يعمل بدون إنترنت!)."
+                    else -> "توقف التعرف الصوتي (رمز $error) — جرّب «تسجيل صوتي محلي»."
                 }
-                livePartial = ""
                 if (autoContinue && isRecording && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
-                    runCatching { recognizer.startListening(intent) }
+                    scheduleRestart()
                 } else {
                     if (msg != null) {
                         statusMsg = msg
                         isErrorMsg = true
+                        TempDiagnosticsInspector.logWarn("VOICE_MEMO", "SpeechRecognizer error=$error")
                     }
-                    isRecording = false
-                    autoContinue = false
+                    stopSpeechListening()
                 }
             }
 
@@ -240,15 +412,14 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                     draftBody = if (draftBody.isBlank()) phrase else "$draftBody $phrase"
                 }
                 if (autoContinue && isRecording) {
-                    runCatching { recognizer.startListening(intent) }
+                    scheduleRestart()
                 } else {
                     isRecording = false
                 }
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
-                livePartial = partial
+                livePartial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
             }
 
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -259,9 +430,9 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
         recordingStartMs = System.currentTimeMillis()
         elapsedSec = 0
         runCatching { recognizer.startListening(intent) }
-            .onFailure {
-                isRecording = false
-                autoContinue = false
+            .onFailure { err ->
+                TempDiagnosticsInspector.logError("VOICE_MEMO", "SpeechRecognizer.startListening failed", err)
+                stopSpeechListening()
                 launchSystemSpeechFallback()
             }
     }
@@ -270,38 +441,46 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            startListeningInternal()
+            if (recordMode == "audio") startAudioRecorderInternal() else startSpeechListeningInternal()
         } else {
             statusMsg = "لم يتم منح صلاحية الميكروفون. فعّلها من إعدادات التطبيق لاستخدام المفكرة الصوتية."
             isErrorMsg = true
+            TempDiagnosticsInspector.logWarn("VOICE_MEMO", "RECORD_AUDIO permission denied")
         }
     }
 
     fun toggleRecord() {
         if (isRecording) {
-            stopListening()
-            statusMsg = "تم إيقاف التسجيل — راجع النص ثم اضغط «حفظ في الهاتف»"
-            isErrorMsg = false
+            stopAnyRecording(saveAudio = true)
+            if (recordMode == "speech") {
+                statusMsg = "تم إيقاف الإملاء — راجع النص ثم اضغط «حفظ في الهاتف»"
+                isErrorMsg = false
+            }
         } else {
             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             if (granted) {
-                startListeningInternal()
+                if (recordMode == "audio") startAudioRecorderInternal() else startSpeechListeningInternal()
             } else {
                 micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
         }
     }
 
-    LaunchedEffect(isRecording) {
+    LaunchedEffect(isRecording, recordMode) {
         while (isRecording) {
             elapsedSec = ((System.currentTimeMillis() - recordingStartMs) / 1000L).toInt().coerceAtLeast(0)
-            delay(500L)
+            if (recordMode == "audio") {
+                val amp = runCatching { activeRecorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+                micLevel = (amp / 18_000f).coerceIn(0f, 1f)
+            }
+            delay(180L)
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            stopListening()
+            stopAnyRecording(saveAudio = false)
+            stopPlayback()
         }
     }
 
@@ -347,13 +526,14 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
             TopAppBar(
                 title = {
                     Column {
-                        Text("المفكرة الصوتية ← نص", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        Text("تحويل الصوت لنص • حفظ محلي فقط داخل التطبيق بدون سحابة", fontSize = 10.sp, color = Color(0xFF34D399))
+                        Text("المفكرة الصوتية المحلية", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("تسجيل صوت حقيقي (.m4a) + تحويل لنص • بدون سحابة", fontSize = 10.sp, color = Color(0xFF34D399))
                     }
                 },
                 navigationIcon = {
                     IconButton(onClick = {
-                        stopListening()
+                        stopAnyRecording(saveAudio = false)
+                        stopPlayback()
                         onBack()
                     }) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "رجوع", tint = NasaqTeal)
@@ -384,7 +564,6 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Privacy Banner: Strictly local-only
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF0A241E)),
@@ -399,7 +578,7 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                         Icon(Icons.Default.Lock, null, tint = Color(0xFF34D399), modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "خصوصية كاملة للصحفيين والموظفين: تُحفظ جميع المذكرات داخل ذاكرة الهاتف الخاصة بالتطبيق فقط ولا تُرفع لأي سحابة أو خادم.",
+                            "خصوصية كاملة: التسجيلات الصوتية (.m4a) والمذكرات النصية تُحفظ داخل ذاكرة التطبيق بالهاتف فقط بدون أي رفع سحابي.",
                             fontSize = 11.sp,
                             color = Color(0xFFA7F3D0),
                             lineHeight = 16.sp
@@ -408,7 +587,6 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                 }
             }
 
-            // Recording Studio Card
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = NasaqSurface),
@@ -451,11 +629,29 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                             }
                         }
 
+                        // Recording mode switcher
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = recordMode == "audio",
+                                onClick = { if (!isRecording) recordMode = "audio" },
+                                label = { Text("تسجيل صوتي محلي (يعمل دائماً)", fontSize = 10.5.sp) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = recordMode == "speech",
+                                onClick = { if (!isRecording) recordMode = "speech" },
+                                label = { Text("إملاء → نص", fontSize = 10.5.sp) }
+                            )
+                        }
+
                         // Big pulsing record button
                         Box(
                             modifier = Modifier
                                 .size(82.dp)
-                                .scale(if (isRecording) micScale else 1f)
+                                .scale(if (isRecording) (micScale + micLevel * 0.08f) else 1f)
                                 .background(
                                     if (isRecording) Color(0xFFDC2626) else NasaqTeal,
                                     CircleShape
@@ -471,15 +667,87 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                             )
                         }
 
+                        if (isRecording) {
+                            LinearProgressIndicator(
+                                progress = { micLevel.coerceIn(0.06f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth(0.7f)
+                                    .height(6.dp),
+                                color = Color(0xFFEF4444),
+                                trackColor = Color(0xFF1E293B)
+                            )
+                        }
+
                         val mins = elapsedSec / 60
                         val secs = elapsedSec % 60
                         Text(
-                            if (isRecording) "جاري التسجيل... %02d:%02d — اضغط للإيقاف".format(mins, secs)
-                            else "اضغط الميكروفون وابدأ الكلام للتحويل الفوري إلى نص",
+                            if (isRecording) {
+                                if (recordMode == "audio") "جاري تسجيل الصوت... %02d:%02d — اضغط للإيقاف".format(mins, secs)
+                                else "جاري الاستماع للإملاء... %02d:%02d — اضغط للإيقاف".format(mins, secs)
+                            } else {
+                                if (recordMode == "audio") "اضغط الميكروفون لتسجيل مقطع صوتي محلي (بدون إنترنت)"
+                                else "اضغط الميكروفون للتحدث وتحويل الكلام مباشرةً لنص"
+                            },
                             color = if (isRecording) Color(0xFFFCA5A5) else NasaqMuted,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
+
+                        // Instant status/error feedback right under the mic button so the user ALWAYS sees it
+                        statusMsg?.let { msg ->
+                            Surface(
+                                color = if (isErrorMsg) Color(0xFF3F131A) else Color(0xFF0A2A22),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    msg,
+                                    color = if (isErrorMsg) Color(0xFFFCA5A5) else Color(0xFF34D399),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+
+                        // Preview recorded local draft audio right before saving
+                        if (draftAudioPath.isNotBlank() && File(draftAudioPath).exists()) {
+                            Surface(
+                                color = Color(0xFF0F292E),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        "مقطع صوتي جاهز للحفظ (${(File(draftAudioPath).length() / 1024L).coerceAtLeast(1L)} KB)",
+                                        color = Color(0xFF5EEAD4),
+                                        fontSize = 11.sp
+                                    )
+                                    Row {
+                                        IconButton(onClick = { playAudioFile("__draft__", draftAudioPath) }) {
+                                            Icon(
+                                                if (playingMemoId == "__draft__") Icons.Default.Stop else Icons.Default.PlayArrow,
+                                                contentDescription = "تشغيل المعاينة",
+                                                tint = Color(0xFF34D399)
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            stopPlayback()
+                                            runCatching { File(draftAudioPath).delete() }
+                                            draftAudioPath = ""
+                                        }) {
+                                            Icon(Icons.Default.DeleteOutline, "حذف المقطع", tint = Color(0xFFF87171))
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         if (livePartial.isNotBlank()) {
                             Surface(
@@ -506,7 +774,7 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                             )
                             TextButton(
                                 onClick = {
-                                    stopListening()
+                                    stopAnyRecording(saveAudio = false)
                                     launchSystemSpeechFallback()
                                 },
                                 modifier = Modifier.align(Alignment.CenterVertically)
@@ -543,18 +811,19 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                         OutlinedTextField(
                             value = draftBody,
                             onValueChange = { draftBody = it },
-                            label = { Text("النص المُفرّغ (قابل للتعديل يدوياً)") },
-                            minLines = 4,
-                            maxLines = 9,
+                            label = { Text("ملاحظة نصية / نص مُفرّغ (اختياري مع التسجيل الصوتي)") },
+                            minLines = 3,
+                            maxLines = 8,
                             modifier = Modifier.fillMaxWidth()
                         )
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
-                                enabled = draftBody.isNotBlank(),
+                                enabled = draftBody.isNotBlank() || draftAudioPath.isNotBlank(),
                                 onClick = {
+                                    val defaultTitle = if (draftAudioPath.isNotBlank()) "تسجيل صوتي ${dateFmt.format(Date())}" else "مذكرة صوتية"
                                     val titleClean = draftTitle.trim().ifBlank {
-                                        draftBody.trim().split(Regex("\\s+")).take(5).joinToString(" ").ifBlank { "مذكرة صوتية" }
+                                        draftBody.trim().split(Regex("\\s+")).take(5).joinToString(" ").ifBlank { defaultTitle }
                                     }
                                     val now = System.currentTimeMillis()
                                     val updated = if (editingMemoId != null) {
@@ -564,7 +833,8 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                                                     title = titleClean,
                                                     category = draftCategory,
                                                     body = draftBody.trim(),
-                                                    languageCode = langCode
+                                                    languageCode = langCode,
+                                                    audioPath = draftAudioPath.ifBlank { m.audioPath }
                                                 )
                                             } else m
                                         }
@@ -577,14 +847,17 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                                                 body = draftBody.trim(),
                                                 languageCode = langCode,
                                                 durationSec = elapsedSec,
-                                                createdAtMs = now
+                                                createdAtMs = now,
+                                                audioPath = draftAudioPath
                                             )
                                         ) + memos
                                     }
                                     memos = updated
                                     LocalVoiceMemoStore.save(context, updated)
+                                    stopPlayback()
                                     draftTitle = ""
                                     draftBody = ""
+                                    draftAudioPath = ""
                                     editingMemoId = null
                                     elapsedSec = 0
                                     statusMsg = "تم حفظ المذكرة محلياً داخل التطبيق ✓ (لا يوجد رفع سحابي)"
@@ -603,10 +876,14 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                                 ) {
                                     Icon(Icons.Default.ContentCopy, "نسخ", tint = NasaqGold, modifier = Modifier.size(16.dp))
                                 }
+                            }
+                            if (draftBody.isNotBlank() || draftAudioPath.isNotBlank()) {
                                 OutlinedButton(
                                     onClick = {
+                                        stopPlayback()
                                         draftTitle = ""
                                         draftBody = ""
+                                        draftAudioPath = ""
                                         editingMemoId = null
                                         elapsedSec = 0
                                     }
@@ -619,19 +896,6 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                 }
             }
 
-            statusMsg?.let { msg ->
-                item {
-                    Text(
-                        msg,
-                        color = if (isErrorMsg) Color(0xFFFCA5A5) else Color(0xFF34D399),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
-                }
-            }
-
-            // Search & Archive header
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -670,7 +934,7 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            if (memos.isEmpty()) "لا توجد مذكرات محفوظة بعد. اضغط زر الميكروفون بالأعلى لتسجيل أول مذكرة."
+                            if (memos.isEmpty()) "لا توجد مذكرات محفوظة بعد. اضغط زر الميكروفون بالأعلى لتسجيل أول مذكرة صوتية."
                             else "لا توجد مذكرات تطابق البحث الحالي.",
                             color = NasaqMuted,
                             fontSize = 12.sp,
@@ -680,6 +944,8 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                 }
             } else {
                 items(filteredMemos, key = { it.id }) { memo ->
+                    val hasAudio = memo.audioPath.isNotBlank() && File(memo.audioPath).exists()
+                    val isPlaying = playingMemoId == memo.id
                     Card(
                         colors = CardDefaults.cardColors(containerColor = NasaqSurface),
                         shape = RoundedCornerShape(16.dp),
@@ -710,39 +976,60 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                                 )
                             }
                             Text(
-                                "${dateFmt.format(Date(memo.createdAtMs))} • ${if (memo.languageCode.startsWith("ar")) "عربي" else "EN"}" +
-                                    if (memo.durationSec > 0) " • ${memo.durationSec} ث" else "",
+                                "${dateFmt.format(Date(memo.createdAtMs))}" +
+                                    (if (hasAudio) " • ملف صوتي محلي" else "") +
+                                    (if (memo.durationSec > 0) " • ${memo.durationSec} ث" else ""),
                                 color = NasaqMuted,
                                 fontSize = 10.sp
                             )
-                            Text(
-                                memo.body,
-                                color = Color(0xFFE2E8F0),
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp
-                            )
+                            if (memo.body.isNotBlank()) {
+                                Text(
+                                    memo.body,
+                                    color = Color(0xFFE2E8F0),
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp
+                                )
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
+                                if (hasAudio) {
+                                    TextButton(onClick = { playAudioFile(memo.id, memo.audioPath) }) {
+                                        Icon(
+                                            if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                            contentDescription = if (isPlaying) "إيقاف" else "تشغيل",
+                                            tint = Color(0xFF34D399),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(3.dp))
+                                        Text(if (isPlaying) "إيقاف" else "تشغيل", color = Color(0xFF34D399), fontSize = 11.sp)
+                                    }
+                                }
                                 IconButton(onClick = {
                                     editingMemoId = memo.id
                                     draftTitle = memo.title
                                     draftCategory = memo.category
                                     draftBody = memo.body
+                                    draftAudioPath = memo.audioPath
                                     langCode = memo.languageCode
                                     statusMsg = "تم تحميل المذكرة للتعديل بالأعلى"
                                     isErrorMsg = false
                                 }) {
                                     Icon(Icons.Default.Edit, "تعديل", tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp))
                                 }
-                                IconButton(onClick = { copyToClipboard(memo.title, memo.body) }) {
-                                    Icon(Icons.Default.ContentCopy, "نسخ", tint = NasaqTeal, modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(onClick = { shareText(memo.title, "${memo.title}\n\n${memo.body}") }) {
-                                    Icon(Icons.Default.Share, "مشاركة", tint = NasaqGold, modifier = Modifier.size(18.dp))
+                                if (memo.body.isNotBlank()) {
+                                    IconButton(onClick = { copyToClipboard(memo.title, memo.body) }) {
+                                        Icon(Icons.Default.ContentCopy, "نسخ", tint = NasaqTeal, modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(onClick = { shareText(memo.title, "${memo.title}\n\n${memo.body}") }) {
+                                        Icon(Icons.Default.Share, "مشاركة", tint = NasaqGold, modifier = Modifier.size(18.dp))
+                                    }
                                 }
                                 IconButton(onClick = {
+                                    if (playingMemoId == memo.id) stopPlayback()
+                                    if (memo.audioPath.isNotBlank()) runCatching { File(memo.audioPath).delete() }
                                     val updated = memos.filterNot { it.id == memo.id }
                                     memos = updated
                                     LocalVoiceMemoStore.save(context, updated)
