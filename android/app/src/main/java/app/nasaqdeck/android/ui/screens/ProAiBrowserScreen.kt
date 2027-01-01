@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -36,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -185,21 +187,41 @@ fun ProAiBrowserScreen(
                             Icon(Icons.Default.Refresh, contentDescription = "تحديث", modifier = Modifier.size(17.dp))
                         }
 
-                        OutlinedTextField(
-                            value = addressInput,
-                            onValueChange = { addressInput = it },
-                            singleLine = true,
-                            placeholder = { Text("ابحث أو اكتب رابط...", fontSize = 11.sp) },
-                            textStyle = LocalTextStyle.current.copy(fontSize = 11.sp),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                            keyboardActions = KeyboardActions(
-                                onGo = { activeTab?.let { ProBrowserManager.navigate(it.id, addressInput) } }
-                            ),
-                            shape = RoundedCornerShape(10.dp),
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 38.dp, max = 42.dp)
-                        )
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF0B1220))
+                                .border(1.dp, Color(0xFF475569), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (addressInput.isBlank()) {
+                                Text(
+                                    "ابحث أو اكتب رابط...",
+                                    fontSize = 11.5.sp,
+                                    color = NasaqMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = addressInput,
+                                onValueChange = { addressInput = it },
+                                singleLine = true,
+                                textStyle = LocalTextStyle.current.copy(
+                                    color = Color.White,
+                                    fontSize = 11.5.sp
+                                ),
+                                cursorBrush = SolidColor(NasaqTeal),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardActions = KeyboardActions(
+                                    onGo = { activeTab?.let { ProBrowserManager.navigate(it.id, addressInput) } }
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
 
                         // One-tap LIVE in-place Translate Page to Arabic (ZERO reload — keeps sessions alive!)
                         val isTranslated = activeTab?.let { it.isTranslated || ProBrowserManager.isTranslatedUrl(it.url) } == true
@@ -616,6 +638,39 @@ fun ProAiBrowserScreen(
                         ) {
                             Text("نسخ الرابط", fontSize = 10.5.sp, color = Color(0xFF93C5FD))
                         }
+                    }
+                }
+            }
+        }
+
+        // Honest Cloudflare / Bot Challenge Banner (cannot & will not auto-bypass)
+        val isCloudflareChallenge = activeTab != null && (
+            activeTab.url.contains("challenges.cloudflare.com", ignoreCase = true) ||
+                activeTab.url.contains("__cf_chl", ignoreCase = true) ||
+                activeTab.title.contains("just a moment", ignoreCase = true) ||
+                activeTab.title.contains("checking your browser", ignoreCase = true) ||
+                activeTab.title.contains("attention required", ignoreCase = true)
+            )
+        AnimatedVisibility(visible = isCloudflareChallenge) {
+            Surface(color = Color(0xFF1E293B)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "🛡 تحقق أمان Cloudflare — أكمل التحقق يدوياً أو افتح الصفحة في Chrome ثم تابع.",
+                        color = Color(0xFFFDE68A),
+                        fontSize = 11.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { activeTab?.let { ProBrowserManager.openInExternalChrome(context, it.url) } },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("Chrome", fontSize = 11.sp, color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
                     }
                 }
             }

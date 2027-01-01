@@ -341,8 +341,10 @@ function collectDocsPushFiles(rootDir: string): GitPushFileEntry[] {
 
 function buildFullSourceExportBundle(
   rootDir: string,
-  isProOnly = false,
+  isProOnly: boolean | 'all' | 'pro' | 'pro-core' | 'pro-ui' = false,
 ): { text: string; fileCount: number; byteLength: number; sha256: string } {
+  const mode: 'all' | 'pro' | 'pro-core' | 'pro-ui' =
+    typeof isProOnly === 'string' ? isProOnly : isProOnly ? 'pro' : 'all';
   const skipDirs = new Set([
     'node_modules',
     'dist',
@@ -372,10 +374,13 @@ function buildFullSourceExportBundle(
   let fileCount = 0;
 
   const isIncludedForEdition = (rel: string): boolean => {
-    if (!isProOnly) return true;
+    if (mode === 'all') return true;
     if (!rel.startsWith('android/')) return false;
     if (rel.includes('/admin/') || rel.endsWith('/AdminControlScreen.kt')) return false;
     if (rel.endsWith('/StandaloneModulesScreen.kt')) return false;
+    const isProCore = rel.startsWith('android/app/src/main/java/app/nasaqdeck/android/pro/');
+    if (mode === 'pro-core') return isProCore;
+    if (mode === 'pro-ui') return !isProCore;
     return true;
   };
 
@@ -408,7 +413,7 @@ function buildFullSourceExportBundle(
     }
   };
 
-  if (!isProOnly) {
+  if (mode === 'all') {
     for (const name of Array.from(allowedRootFiles).sort()) {
       const full = path.join(rootDir, name);
       if (fs.existsSync(full) && fs.statSync(full).isFile()) {
@@ -422,9 +427,14 @@ function buildFullSourceExportBundle(
     walk(path.join(rootDir, 'android'));
   }
 
-  const header = isProOnly
-    ? `# NasaqDeck PRO Edition Source Export\n# Files: ${fileCount}\n# Scope: Android Pro Edition ONLY (excludes web preview, admin flavor, standalone splitter, binaries, secrets, keystores)\n\n`
-    : `# NasaqDeck Full Project Source Export\n# Files: ${fileCount}\n# Excludes: node_modules, dist, .git, .gradle, build, exports, binaries, secrets, keystores\n\n`;
+  const header =
+    mode === 'pro-core'
+      ? `# NasaqDeck PRO Part 1 (Core AI, Browser, SecretsVault, Floating Assistant)\n# Files: ${fileCount}\n# Scope: android/app/src/main/java/app/nasaqdeck/android/pro/** ONLY\n\n`
+      : mode === 'pro-ui'
+        ? `# NasaqDeck PRO Part 2 (UI Screens, Cloud Sync, Alarm, Diagnostics, MainActivity & Config)\n# Files: ${fileCount}\n# Scope: Android Pro Edition EXCLUDING pro/**, admin flavor, standalone splitter\n\n`
+        : mode === 'pro'
+          ? `# NasaqDeck PRO Edition Source Export\n# Files: ${fileCount}\n# Scope: Android Pro Edition ONLY (excludes web preview, admin flavor, standalone splitter, binaries, secrets, keystores)\n\n`
+          : `# NasaqDeck Full Project Source Export\n# Files: ${fileCount}\n# Excludes: node_modules, dist, .git, .gradle, build, exports, binaries, secrets, keystores\n\n`;
   const body = header + sections.join('\n\n');
   const bodyBytes = Buffer.byteLength(body, 'utf-8');
   const sha256 = crypto.createHash('sha256').update(body, 'utf-8').digest('hex');
@@ -1074,7 +1084,7 @@ print(json.dumps(out))`,
       apkpureStoreUrl: 'https://apkpure.com/ar/p/app.nasaqdeck.android',
       releaseNotes:
         forceUpdateNotes?.trim() ||
-        `إصدار v${activeVersion.versionName} (${activeVersion.versionCode}): اختصار إعدادات الشبكة المخفية 4G/5G، محادثة موحّدة بين العائم والمتصفح مع 100 خطوة واستئناف بالخلفية، تقوية منبه المهام بـ setAlarmClock وخدمة الرنين المستمر، إصلاح إرسال التحديث الإجباري، مزامنة Google Drive appDataFolder، مدقق فجوة المهمة وزر نسخ جميع التقارير.`,
+        `إصدار v${activeVersion.versionName} (${activeVersion.versionCode}): منتقي حسابات Google متعدد داخل المزامنة، التقاط مفاتيح API الكاملة تلقائياً عند النسخ ورفض المقنّعة ودعم >100 مفتاح وحسابات متعددة لنفس المنصة، تحديث نماذج OpenRouter وتبديل نصي تلقائي عند رفض الصور، إصلاح شريط عنوان المتصفح وتنبيه Cloudflare، منتقي ZIP بالبصمة الثنائية PK وتصفية المجلدات، ترقية مشغّل الفيديو (استئناف + سطح المكتب) وقارئ PDF الذكي العربي والمذكرة الصوتية (VAD + ذاكرة الجيب + SRT + متحدثين)، وتحسين مفتش الإنسانية ومضاد حلقات التمرير.`,
     };
     const manifestJson = JSON.stringify(updateManifest, null, 2);
     fs.writeFileSync(path.join(rootDir, 'update-manifest.json'), manifestJson, 'utf-8');
@@ -1084,15 +1094,19 @@ print(json.dumps(out))`,
       encoding: 'utf-8',
     });
 
-    // Automatically generate & commit full + PRO-ONLY source TXT snapshots on every push so nothing is ever truncated in chat
-    const fullExport = buildFullSourceExportBundle(rootDir, false);
-    const proExport = buildFullSourceExportBundle(rootDir, true);
+    // Automatically generate & commit full + PRO-ONLY + focused Part1/Part2 source TXT snapshots on every push
+    const fullExport = buildFullSourceExportBundle(rootDir, 'all');
+    const proExport = buildFullSourceExportBundle(rootDir, 'pro');
+    const proCoreExport = buildFullSourceExportBundle(rootDir, 'pro-core');
+    const proUiExport = buildFullSourceExportBundle(rootDir, 'pro-ui');
     const exportInfo = [
       `NasaqDeck Source Snapshots`,
       `Version: v${activeVersion.versionName} (${activeVersion.versionCode})`,
       `GeneratedAt: ${new Date().toISOString()}`,
       `[FULL PROJECT] Files: ${fullExport.fileCount} | Bytes: ${fullExport.byteLength} | SHA256: ${fullExport.sha256} | Path: exports/NasaqDeck-All-Code-Full.txt`,
       `[ANDROID PRO ONLY] Files: ${proExport.fileCount} | Bytes: ${proExport.byteLength} | SHA256: ${proExport.sha256} | Path: exports/NasaqDeck-Pro-Code-Full.txt`,
+      `[PRO PART 1 - CORE AI/PRO/**] Files: ${proCoreExport.fileCount} | Bytes: ${proCoreExport.byteLength} | SHA256: ${proCoreExport.sha256} | Path: exports/NasaqDeck-Pro-Part1-Core.txt`,
+      `[PRO PART 2 - UI/CLOUD/CONFIG] Files: ${proUiExport.fileCount} | Bytes: ${proUiExport.byteLength} | SHA256: ${proUiExport.sha256} | Path: exports/NasaqDeck-Pro-Part2-UI.txt`,
       `VerifyFooter: # === END OF EXPORT (files=..., bodyBytes=..., sha256=...) ===`,
       ``,
     ].join('\n');
@@ -1100,6 +1114,8 @@ print(json.dumps(out))`,
     fs.mkdirSync(exportsDir, { recursive: true });
     fs.writeFileSync(path.join(exportsDir, 'NasaqDeck-All-Code-Full.txt'), fullExport.text, 'utf-8');
     fs.writeFileSync(path.join(exportsDir, 'NasaqDeck-Pro-Code-Full.txt'), proExport.text, 'utf-8');
+    fs.writeFileSync(path.join(exportsDir, 'NasaqDeck-Pro-Part1-Core.txt'), proCoreExport.text, 'utf-8');
+    fs.writeFileSync(path.join(exportsDir, 'NasaqDeck-Pro-Part2-UI.txt'), proUiExport.text, 'utf-8');
     fs.writeFileSync(path.join(exportsDir, 'EXPORT-INFO.txt'), exportInfo, 'utf-8');
     files.push({
       path: 'exports/NasaqDeck-All-Code-Full.txt',
@@ -1109,6 +1125,16 @@ print(json.dumps(out))`,
     files.push({
       path: 'exports/NasaqDeck-Pro-Code-Full.txt',
       content: proExport.text,
+      encoding: 'utf-8',
+    });
+    files.push({
+      path: 'exports/NasaqDeck-Pro-Part1-Core.txt',
+      content: proCoreExport.text,
+      encoding: 'utf-8',
+    });
+    files.push({
+      path: 'exports/NasaqDeck-Pro-Part2-UI.txt',
+      content: proUiExport.text,
       encoding: 'utf-8',
     });
     files.push({
@@ -1901,11 +1927,11 @@ startServer();
 ===== update-manifest.json =====
 {
   "forceUpdate": false,
-  "minRequiredVersionCode": 10022,
-  "latestVersionName": "1.9.9",
-  "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.9-release.apk",
+  "minRequiredVersionCode": 10023,
+  "latestVersionName": "1.9.10",
+  "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.10-release.apk",
   "apkpureStoreUrl": "https://apkpure.com/ar/p/app.nasaqdeck.android",
-  "releaseNotes": "إصدار v1.9.9 (10022): نسخ احتياطي واستعادة مشفّرة (AES-256-GCM) إلى Google Drive تشمل المفاتيح والخزنة والإعدادات والمذكرات، مدير حسابات Google متعددة داخل التطبيق، مدير تنزيلات شامل للمتصفح مع جسر فوري لتحليل الأكواد، معالج إعداد مفاتيح الذكاء الاصطناعي، إيقاف حلقة التذبذب A↔B وتثبيت قاعدة قراءة النص الفعلي بدلاً من العنوان القديم، وتصدير ملف Pro-only منفصل."
+  "releaseNotes": "إصدار v1.9.10 (10023): منتقي حسابات Google متعدد داخل المزامنة، التقاط مفاتيح API الكاملة تلقائياً عند النسخ ورفض المقنّعة ودعم >100 مفتاح وحسابات متعددة لنفس المنصة، تحديث نماذج OpenRouter وتبديل نصي تلقائي عند رفض الصور، إصلاح شريط عنوان المتصفح وتنبيه Cloudflare، منتقي ZIP بالبصمة الثنائية PK وتصفية المجلدات، ترقية مشغّل الفيديو (استئناف + سطح المكتب) وقارئ PDF الذكي العربي والمذكرة الصوتية (VAD + ذاكرة الجيب + SRT + متحدثين)، وتحسين مفتش الإنسانية ومضاد حلقات التمرير."
 }
 
 ===== vite.config.ts =====
@@ -6372,8 +6398,8 @@ android {
         applicationId = "app.nasaqdeck.android"
         minSdk = 21
         targetSdk = 35
-        versionCode = 10022
-        versionName = "1.9.9"
+        versionCode = 10023
+        versionName = "1.9.10"
 
         multiDexEnabled = true
         vectorDrawables {
@@ -6844,8 +6870,8 @@ data class ServiceAccountCredentials(
 
 data class RemoteForceUpdateState(
     val forceUpdateEnabled: Boolean = false,
-    val minRequiredVersionCode: Long = 10022L,
-    val latestVersionName: String = "1.9.9",
+    val minRequiredVersionCode: Long = 10023L,
+    val latestVersionName: String = "1.9.10",
     val updateApkUrl: String = "",
     val apkpureStoreUrl: String = "https://apkpure.com/ar/p/app.nasaqdeck.android",
     val releaseNotes: String = ""
@@ -7153,8 +7179,8 @@ object FirebaseAdminRestClient {
 
             RemoteForceUpdateState(
                 forceUpdateEnabled = strParam("force_update_enabled", "false").equals("true", ignoreCase = true),
-                minRequiredVersionCode = strParam("min_required_version_code", "10022").toLongOrNull() ?: 10022L,
-                latestVersionName = strParam("latest_version_name", "1.9.9"),
+                minRequiredVersionCode = strParam("min_required_version_code", "10023").toLongOrNull() ?: 10023L,
+                latestVersionName = strParam("latest_version_name", "1.9.10"),
                 updateApkUrl = strParam("update_apk_url", ""),
                 apkpureStoreUrl = strParam("apkpure_store_url", "https://apkpure.com/ar/p/app.nasaqdeck.android"),
                 releaseNotes = strParam("update_release_notes", "")
@@ -11060,13 +11086,18 @@ object AccessibilityScreenAgent {
 
         delay(220L)
         val hashAfter = quickScreenHash(context)
+        val normWanted = text.replace(Regex("\\s+"), " ").trim()
+        val normAfter = afterValue.replace(Regex("\\s+"), " ").trim()
+        val effectiveVerified = verified ||
+            (normAfter.isNotEmpty() && normAfter == normWanted) ||
+            (normAfter.length >= 40 && normWanted.startsWith(normAfter.take(40)))
         val reason = when {
             !filled -> "FILL_ACTION_FAILED"
-            !verified && !isSecret && afterValue != text -> "VALUE_MISMATCH"
+            !effectiveVerified && !isSecret && afterValue != text -> "VALUE_MISMATCH"
             else -> "OK"
         }
         return ActionExecResult(
-            ok = filled && (verified || isSecret || submitAfter),
+            ok = filled && (effectiveVerified || isSecret || submitAfter),
             method = methodUsed,
             reasonCode = reason,
             details = if (reason == "VALUE_MISMATCH") "Wanted len=${text.length}, got len=${afterValue.length}" else if (submitAfter) "Filled + IME_ENTER" else "Verified=$verified",
@@ -12513,14 +12544,45 @@ object ProBrowserDomScript {
                 return origErr.apply(console, arguments);
             };
 
+            function isMaskedTok(val) {
+                if (!val) return true;
+                var s = String(val);
+                return s.length < 18 || s.indexOf('...') !== -1 || s.indexOf('\u2026') !== -1 || s.indexOf('***') !== -1 || s.indexOf('\u2022\u2022\u2022') !== -1;
+            }
+
             function extractToken(text) {
                 try {
                     if (!text) return '';
-                    var tokRegex = /(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{24,}|AIza[0-9A-Za-z_-]{30,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-or-v1-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|AQ\.[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|xai-[A-Za-z0-9_-]{20,}|rnd_[A-Za-z0-9_-]{16,}|sbp_[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{24,}|vercel_[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b\d{8,11}:[A-Za-z0-9_-]{35}\b)/;
+                    var tokRegex = /(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{24,}|AIza[0-9A-Za-z_-]{30,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-or-v1-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{24,}|AQ\.[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|xai-[A-Za-z0-9_-]{20,}|rnd_[A-Za-z0-9_-]{16,}|sbp_[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{24,}|vercel_[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b\d{8,11}:[A-Za-z0-9_-]{35}\b)/;
                     var m = String(text).match(tokRegex);
-                    return m ? m[0] : '';
+                    if (!m) return '';
+                    return isMaskedTok(m[0]) ? '' : m[0];
                 } catch (_) { return ''; }
             }
+
+            function emitCopiedKey(rawText) {
+                try {
+                    var tok = extractToken(rawText);
+                    if (!tok) return;
+                    if (window.NasaqVaultBridge && window.NasaqVaultBridge.onCopiedKey) {
+                        window.NasaqVaultBridge.onCopiedKey(tok, location.hostname || '', location.href || '');
+                    } else {
+                        sendSecretPayload('', '', '', tok);
+                    }
+                } catch (_) {}
+            }
+
+            // Hook navigator.clipboard.writeText so "Copy API key" buttons capture the FULL unmasked key immediately
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText && !navigator.clipboard.__nasaqHooked) {
+                    var origWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+                    navigator.clipboard.writeText = function(text) {
+                        emitCopiedKey(text);
+                        return origWriteText(text);
+                    };
+                    navigator.clipboard.__nasaqHooked = true;
+                }
+            } catch (_) {}
 
             function sendSecretPayload(email, username, password, token) {
                 try {
@@ -12597,12 +12659,9 @@ object ProBrowserDomScript {
 
             document.addEventListener('copy', function() {
                 try {
-                    if (!window.NasaqVaultBridge || !window.NasaqVaultBridge.onFormSecret) return;
+                    if (!window.NasaqVaultBridge) return;
                     var sel = (window.getSelection ? String(window.getSelection() || '') : '').trim();
-                    var tok = extractToken(sel);
-                    if (tok) {
-                        sendSecretPayload('', '', '', tok);
-                    }
+                    emitCopiedKey(sel);
                 } catch (_) {}
             }, true);
 
@@ -14492,8 +14551,37 @@ object ProBrowserManager {
                     category = if (token.isNotBlank() && password.isBlank()) SecretEntry.CATEGORY_API_KEY else SecretEntry.CATEGORY_ACCOUNT,
                     autoCaptured = true
                 )
+                if (token.isNotBlank()) {
+                    val slot = ProSecretsVault.addCapturedApiKeyIfFull(ctx, token, host)
+                    if (slot != null) {
+                        TempDiagnosticsInspector.log("PRO_BROWSER_VAULT", "Auto-added AI key slot: ${slot.label} (${slot.provider})")
+                    }
+                }
                 if (saved != null) {
                     TempDiagnosticsInspector.log("PRO_BROWSER_VAULT", "Auto-captured browser secret for $host")
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onCopiedKey(token: String, host: String, url: String) {
+            if (!ProSecretsVault.isAutoCaptureEnabled(ctx)) return
+            val clean = token.trim()
+            if (clean.isBlank() || ProSecretsVault.isMaskedApiKey(clean)) return
+            runCatching {
+                val safeHost = host.ifBlank { "browser" }
+                ProSecretsVault.mergeCapturedSecret(
+                    context = ctx,
+                    siteOrPackage = safeHost,
+                    url = url,
+                    apiTokenOrKey = clean,
+                    titleHint = "مفتاح API ($safeHost)",
+                    category = SecretEntry.CATEGORY_API_KEY,
+                    autoCaptured = true
+                )
+                val slot = ProSecretsVault.addCapturedApiKeyIfFull(ctx, clean, safeHost)
+                if (slot != null) {
+                    TempDiagnosticsInspector.log("PRO_BROWSER_VAULT", "Copied full AI key added as ${slot.label}")
                 }
             }
         }
@@ -17010,20 +17098,32 @@ class FloatingAiAssistantService : Service() {
         var nextInstruction = goalText
         var finalStatus = "MAX_STEPS"
         var lastHadFailure = false
+        var lastActionWasCleanScroll = false
+        var lastScrollDir = ""
+        var scrollFlipCount = 0
+        var unchangedScrollCount = 0
+        var lastActionSig = ""
+        var unchangedSameActionCount = 0
+        var lastStepScreenHash = ""
 
         while (step <= maxSteps && isExecutingActions) {
             renderLiveExecutionPill("⚡ خطوة $step/$maxSteps: فحص الصفحة التالية...")
-            delay(850L)
+            delay(if (lastActionWasCleanScroll) 450L else 850L)
 
+            val wantShot = ProAiStorage.isIncludeScreenshot(applicationContext) && !lastActionWasCleanScroll
             rootFrame?.visibility = View.GONE
-            delay(200L)
+            delay(if (wantShot) 200L else 90L)
             val capture = AccessibilityScreenAgent.captureScreen(
                 applicationContext,
-                includeScreenshot = ProAiStorage.isIncludeScreenshot(applicationContext)
+                includeScreenshot = wantShot
             )
             lastScreenCapture = capture
+            lastStepScreenHash = capture.screenHash
             rootFrame?.visibility = View.VISIBLE
-            renderLiveExecutionPill("⚡ خطوة $step/$maxSteps: تحليل Gemini...")
+            renderLiveExecutionPill(
+                if (wantShot) "⚡ خطوة $step/$maxSteps: تحليل Gemini..."
+                else "⚡ خطوة $step/$maxSteps: تحليل DOM سريع..."
+            )
 
             val sessionNow = currentSession ?: ProAiStorage.getOrCreateActiveSession(applicationContext)
             val apiKey = ProAiStorage.getApiKey(applicationContext)
@@ -17113,6 +17213,33 @@ class FloatingAiAssistantService : Service() {
                 runId = runId
             )
             lastHadFailure = hadFailure
+            val postStepHash = AccessibilityScreenAgent.quickScreenHash(applicationContext)
+            val stepChangedScreen = postStepHash != lastStepScreenHash
+            val isPureScroll = response.actions.all { it.type.equals("scroll", ignoreCase = true) }
+            lastActionWasCleanScroll = isPureScroll && !hadFailure && stepChangedScreen
+
+            if (isPureScroll && response.actions.isNotEmpty()) {
+                val curDir = response.actions.last().direction.orEmpty().lowercase().ifBlank { "down" }
+                if (lastScrollDir.isNotBlank() && lastScrollDir != curDir) {
+                    scrollFlipCount++
+                }
+                lastScrollDir = curDir
+                unchangedScrollCount = if (!stepChangedScreen) unchangedScrollCount + 1 else 0
+            } else {
+                scrollFlipCount = 0
+                unchangedScrollCount = 0
+                lastScrollDir = ""
+            }
+
+            val curSig = response.actions.joinToString("|") {
+                "${it.type.lowercase()}:${it.nodeId ?: -1}:${it.direction.orEmpty()}:${it.url.orEmpty().take(40)}:${it.text.orEmpty().take(24)}"
+            }
+            if (curSig == lastActionSig && !stepChangedScreen) {
+                unchangedSameActionCount++
+            } else {
+                unchangedSameActionCount = 0
+            }
+            lastActionSig = curSig
 
             val stepMsg = ProAiMessage(
                 role = "assistant",
@@ -17125,6 +17252,22 @@ class FloatingAiAssistantService : Service() {
                 sessionId,
                 stepMsg
             )
+
+            if (scrollFlipCount >= 3 || unchangedScrollCount >= 2 || unchangedSameActionCount >= 2) {
+                val reason = when {
+                    scrollFlipCount >= 3 -> "توقف تلقائي لمنع حلقة التمرير ذهاباً وإياباً ($scrollFlipCount مرات)."
+                    unchangedScrollCount >= 2 -> "توقف تلقائي لأن التمرير وصل نهاية الصفحة أو لم يتغيّر المحتوى ($unchangedScrollCount مرات)."
+                    else -> "توقف تلقائي لأن نفس الإجراء تكرر دون تغيير في الشاشة ($unchangedSameActionCount مرات)."
+                }
+                ProAiTraceRecorder.recordNotice(applicationContext, runId, step, "CIRCUIT_BREAKER", reason)
+                currentSession = ProAiStorage.appendMessageToSession(
+                    applicationContext,
+                    sessionId,
+                    ProAiMessage(role = "assistant", text = "⏹ $reason\nيمكنك توجيه خطوة محددة أو الضغط «متابعة» بعد تعديل الصفحة.")
+                )
+                finalStatus = "STOPPED_LOOP_GUARD"
+                break
+            }
 
             if (!response.wantsContinueAfter && !hadFailure) {
                 // Capture final resulting state
@@ -17139,7 +17282,10 @@ class FloatingAiAssistantService : Service() {
             }
 
             val loopWarn = ProAiTraceRecorder.getRepeatLoopWarning()?.let { "\n[$it]" }.orEmpty()
-            nextInstruction = "واصل تنفيذ الهدف الأصلي:\n$activeGoalText\n[نتيجة الخطوة $step: $stepLog]$loopWarn"
+            val extraHint = if (!stepChangedScreen) {
+                "\n[تنبيه: الشاشة لم تتغير بعد الخطوة السابقة — لا تكرر نفس الإجراء أو التمرير! جرّب scroll_to_text أو عنصراً آخر أو أوقف المهمة واسأل المستخدم.]"
+            } else ""
+            nextInstruction = "واصل تنفيذ الهدف الأصلي:\n$activeGoalText\n[نتيجة الخطوة $step: $stepLog]$loopWarn$extraHint"
             step++
         }
         return finalStatus
@@ -17383,9 +17529,9 @@ data class MultiProviderCallResult(
  */
 object ProAiProviderRouter {
     private const val GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-    private const val FAST_CONNECT_TIMEOUT_MS = 6_000
-    private const val FAST_READ_TIMEOUT_MS = 12_000
-    private const val HEAVY_READ_TIMEOUT_MS = 8_500
+    private const val FAST_CONNECT_TIMEOUT_MS = 5_500
+    private const val FAST_READ_TIMEOUT_MS = 9_500
+    private const val HEAVY_READ_TIMEOUT_MS = 8_000
     // Track recent latency per model so the fastest healthy model always leads
     private val modelAvgLatencyMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
@@ -17450,10 +17596,21 @@ object ProAiProviderRouter {
                 }
 
                 val t0 = System.currentTimeMillis()
-                val rawRes = if (slot.provider.lowercase() == GeminiApiKeySlot.PROVIDER_GEMINI) {
+                var rawRes = if (slot.provider.lowercase() == GeminiApiKeySlot.PROVIDER_GEMINI) {
                     callGeminiSingle(slot.apiKey, model, systemInstruction, userPrompt, screenshotBase64, geminiHistory, temperature, maxOutputTokens)
                 } else {
                     callOpenAiCompatSingle(slot, model, systemInstruction, userPrompt, screenshotBase64, temperature, maxOutputTokens)
+                }
+                // Automatic text-only retry if model rejects image input (e.g. deepseek-chat on OpenRouter HTTP 404)
+                val lowerFirst = rawRes.error.lowercase()
+                if (!rawRes.ok && !screenshotBase64.isNullOrBlank() &&
+                    slot.provider.lowercase() != GeminiApiKeySlot.PROVIDER_GEMINI &&
+                    (lowerFirst.contains("image input") || lowerFirst.contains("does not support image") ||
+                        lowerFirst.contains("vision") || lowerFirst.contains("multimodal") ||
+                        lowerFirst.contains("no endpoints found that support image"))
+                ) {
+                    attempts.add(AiAttemptTrace(slot.provider, slot.label, model, "RETRY_TEXT_ONLY", rawRes.code, System.currentTimeMillis() - t0, "No image support"))
+                    rawRes = callOpenAiCompatSingle(slot, model, systemInstruction, userPrompt, null, temperature, maxOutputTokens)
                 }
                 val elapsed = System.currentTimeMillis() - t0
 
@@ -19101,19 +19258,19 @@ object ProGeminiClient {
    - أما عند أي طلب أو مهمة أو أمر واضح (سواء على موقع واحد أو مشروع يربط بين موقعين أو واجهتين):
      اشرح بالعربية خطتك بإيجاز، وأخرج `<nasaq_actions>...</nasaq_actions>` **فوراً في نفس الرد** ليتم التنفيذ **مباشرةً** دون أي زر انتظار! وعند وجود خطوات أخرى على صفحات تالية، أضف `recheck` ليواصل التطبيق تلقائياً حتى إتمام كامل المطلوب.
 
-2. **الاستمرارية التلقائية عبر الصفحات والمواقع (`recheck`):**
+2. **الاستمرارية التلقائية والتخطيط الدفعي (`recheck`):**
+   - **خطط دفعياً مثل الإنسان:** إذا ظهرت عدة حقول أو أزرار معاً في نفس الشاشة، أعد **2 إلى 5 حركات متتالية دفعة واحدة** بدلاً من حركة واحدة بطيئة لكل خطوة!
    - في الأوامر الكبيرة (مثل: تسجيل الدخول في موقع + إنشاء مستودع + استخراج توكن + فتح موقع آخر أو لوحة نشر + ربطهما ببعض):
-     نفّذ خطوات **الشاشة الظاهرة الآن فقط** بدقة (1 إلى 6 خطوات موثوقة)، ثم أضف **`{"type":"recheck","label":"الانتقال وفحص الصفحة التالية"}`** في نهاية القائمة طالما لم تكتمل المهمة كلها بعد!
-   - إذا كان `isContinuationStep` مفعّلاً (نحن في وسط تنفيذ الخطة التلقائي):
-     واصل فوراً خطوات الصفحة الحالية دون التوقف، إلا إذا اكتملت المهمة كلها 100% (فحينها لا تضع `recheck` واكتب ملخص الإنجاز)، أو احتجت من المستخدم إدخال رمز تحقق 2FA/كابتشا يدوياً.
+     نفّذ خطوات **الشاشة الظاهرة الآن فقط** بدقة، ثم أضف **`{"type":"recheck","label":"الانتقال وفحص الصفحة التالية"}`** في نهاية القائمة طالما لم تكتمل المهمة كلها بعد!
+   - إذا كان `isContinuationStep` مفعّلاً: واصل فوراً خطوات الصفحة الحالية دون التوقف، إلا إذا اكتملت المهمة كلها 100% أو احتجت من المستخدم إدخال رمز تحقق 2FA/كابتشا/Cloudflare يدوياً.
 
-3. **الدقة البشرية التامة وعدم التخبيص في الحقول وإعدادات المشاريع:**
+3. **الدقة البشرية التامة ومنع التمرير العشوائي:**
    - **اقرأ `nearLabel` و`text` و`hint` و`desc` و`id` والحالات (`FOCUSED`, `SELECTED`, `DISABLED`, `CHECKED`) مع لقطة الشاشة** قبل اختيار أي `node_id` في `fill_node` أو `fill_secret` أو `tap_node`.
    - مثال حاسم في لوحات المشاريع (مثل إعدادات متغيرات البيئة `KEY` / `VALUE` أو `Repository` أو `Secrets` أو `Variables`):
-     * إذا ضغطت زر `Add variable` أو `Add` أو `New`: **لا تخمّن أرقام الحقول الجديدة أبداً**! نفّذ الضغط وأضف `recheck` أولاً، ثم في الخطوة التالية اقرأ `nearLabel` للحقول الجديدة التي ظهرت فعلياً واملأ كل قيمة في الحقل المطابق لعنوانها تماماً.
+     * إذا ضغطت زر `Add variable` أو `Add` أو `New`: **لا تخمّن أرقام الحقول الجديدة أبداً**! نفّذ الضغط وأضف `recheck` أولاً، ثم في الخطوة التالية اقرأ `nearLabel` للحقول الجديدة واملأ كل قيمة في الحقل المطابق.
      * لا تضغط `Save` أو `Deploy` أو `Submit` إذا أظهر التقرير السابق `✕` أو `VALUE_MISMATCH` أو `NO_EDITABLE_MATCH`.
-     * إذا أظهر التقرير `SCREEN_UNCHANGED` بعد `tap_node` أو `scroll`: غيّر طريقتك فوراً (جرّب `tap_xy` بإحداثيات الزر من الصورة، أو `scroll` للاتجاه المعاكس، أو تأكد أن الزر ليس `DISABLED`).
-   - إذا كان الحقل أو الزر المطلوب غير ظاهر (أعلى أو أسفل الصفحة): **مرّر الصفحة أولاً** عبر `scroll` (`down` / `up`) أو `scroll_to_text` بدلاً من الضغط على زر خاطئ!
+     * **ممنوع التمرير الأعمى المتكرر (أعلى↔أسفل):** إذا كان العنصر غير ظاهر استخدم **`scroll_to_text`** أولاً. وإذا عادت نتيجة `SCREEN_UNCHANGED` بعد تمرير، لا تكرر نفس التمرير أو تعيد الضغط على نفس مقترح البحث — جرّب زراً مختلفاً أو اطلب تدخل المستخدم.
+     * **ممنوع إعادة فتح نفس الرابط (`open_url`)** بعد مغادرته بلا سبب جديد.
 
 4. **استخدام خزنة الأسرار والحسابات تلقائياً (`fill_secret` و `save_secret`):**
    - تصلك قائمة **الأسرار والحسابات المحفوظة** في الخزنة.
@@ -20055,13 +20212,13 @@ data class GeminiApiKeySlot(
             PROVIDER_DEEPSEEK -> listOf("deepseek-chat", "deepseek-reasoner")
             PROVIDER_GROQ -> listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant")
             PROVIDER_OPENROUTER -> listOf(
-                "google/gemini-2.5-flash",
-                "deepseek/deepseek-chat",
                 "openai/gpt-4o-mini",
-                "meta-llama/llama-3.3-70b-instruct:free"
+                "google/gemini-2.0-flash-001",
+                "deepseek/deepseek-chat-v3-0324",
+                "meta-llama/llama-3.3-70b-instruct"
             )
             PROVIDER_CUSTOM -> emptyList()
-            else -> listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-neon")
+            else -> listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-2.5-flash-lite", "gemini-4-neon")
         }
 
         fun detectProviderFromKey(rawKey: String): String {
@@ -20267,7 +20424,8 @@ object ProSecretsVault {
         val cleanEmail = email.trim()
         val cleanUser = username.trim()
         val cleanPass = password.takeIf { it.isNotBlank() && !isMaskedDotsOnly(it) }.orEmpty()
-        val cleanToken = apiTokenOrKey.trim()
+        val rawTok = apiTokenOrKey.trim()
+        val cleanToken = rawTok.takeIf { it.isNotBlank() && !isMaskedApiKey(it) }.orEmpty()
 
         if (cleanEmail.isBlank() && cleanUser.isBlank() && cleanPass.isBlank() && cleanToken.isBlank()) {
             return null
@@ -20563,6 +20721,56 @@ object ProSecretsVault {
         }
         saveGeminiKeys(context, slots, target.id)
         return target
+    }
+
+    /** Returns true if the string looks like a truncated/masked API key (e.g. sk-...xxxx or AIza***123). */
+    fun isMaskedApiKey(raw: String): Boolean {
+        val k = raw.trim()
+        if (k.length < 18) return true
+        return k.contains("...") || k.contains("…") || k.contains("***") || k.contains("•••") ||
+            k.contains("xxx", ignoreCase = true) || k.contains("redacted", ignoreCase = true)
+    }
+
+    /** Returns true only for known AI provider full API keys (supports unlimited distinct accounts per site). */
+    fun looksLikeFullAiApiKey(raw: String): Boolean {
+        val k = raw.trim()
+        if (isMaskedApiKey(k)) return false
+        return k.startsWith("AIza") || k.startsWith("AQ.") ||
+            k.startsWith("gsk_") || k.startsWith("sk-or-") ||
+            k.startsWith("sk-proj-") || (k.startsWith("sk-") && k.length >= 28) ||
+            k.startsWith("xai-")
+    }
+
+    /**
+     * Adds a captured FULL AI API key as its own distinct slot (never overwriting previous keys
+     * from the same platform — e.g. 4 OpenAI accounts => 4 separate slots).
+     * Returns the newly added slot, or null if skipped (masked/non-AI/exact duplicate).
+     */
+    @Synchronized
+    fun addCapturedApiKeyIfFull(context: Context, rawKey: String, hostHint: String = ""): GeminiApiKeySlot? {
+        val clean = rawKey.trim()
+        if (!looksLikeFullAiApiKey(clean)) return null
+        val slots = loadGeminiKeys(context).toMutableList()
+        // Only deduplicate by EXACT full key string — multiple keys on the same domain are kept separately!
+        if (slots.any { it.apiKey == clean }) return null
+        val provider = when {
+            hostHint.contains("deepseek", ignoreCase = true) && clean.startsWith("sk-") -> GeminiApiKeySlot.PROVIDER_DEEPSEEK
+            hostHint.contains("openrouter", ignoreCase = true) -> GeminiApiKeySlot.PROVIDER_OPENROUTER
+            hostHint.contains("groq", ignoreCase = true) -> GeminiApiKeySlot.PROVIDER_GROQ
+            hostHint.contains("openai", ignoreCase = true) -> GeminiApiKeySlot.PROVIDER_OPENAI
+            hostHint.contains("google", ignoreCase = true) || hostHint.contains("aistudio", ignoreCase = true) -> GeminiApiKeySlot.PROVIDER_GEMINI
+            else -> GeminiApiKeySlot.detectProviderFromKey(clean)
+        }
+        val sameProviderCount = slots.count { it.provider == provider }
+        val pName = GeminiApiKeySlot.providerDisplayName(provider)
+        val created = GeminiApiKeySlot(
+            label = "$pName #${sameProviderCount + 1}",
+            apiKey = clean,
+            provider = provider
+        )
+        slots.add(0, created)
+        saveGeminiKeys(context, slots, created.id)
+        return created
     }
 
     @Synchronized
@@ -22157,11 +22365,18 @@ import androidx.compose.ui.unit.sp
 import app.nasaqdeck.android.cloud.CloudSyncManager
 import app.nasaqdeck.android.ui.theme.*
 import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private val cloudRestoreAppScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 @Composable
 fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
@@ -22202,16 +22417,43 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
                 }
             }
         }
-        // Automatically attempt restore once after reinstall when Google account is connected
+        // Automatically attempt restore once after reinstall on a detached scope (prevents LeftCompositionCancellationException)
         val signedEmail = googleAcc?.email.orEmpty()
         if (signedEmail.isNotBlank() && !CloudSyncManager.hasAutoRestoredFor(context, signedEmail)) {
-            val autoRes = CloudSyncManager.restoreFromGoogleDrive(context, backupPassphrase)
-            if (autoRes.ok || autoRes.needsPassphrase) {
-                statusText = autoRes.message
-                lastSyncMs = CloudSyncManager.getLastSyncTimestamp(context)
-                linkedAccounts = CloudSyncManager.loadLinkedGoogleAccounts(context)
+            val appCtx = context.applicationContext
+            val passCopy = backupPassphrase
+            cloudRestoreAppScope.launch {
+                val autoRes = CloudSyncManager.restoreFromGoogleDrive(appCtx, passCopy)
+                if (autoRes.ok || autoRes.needsPassphrase) {
+                    withContext(Dispatchers.Main) {
+                        statusText = autoRes.message
+                        lastSyncMs = CloudSyncManager.getLastSyncTimestamp(appCtx)
+                        linkedAccounts = CloudSyncManager.loadLinkedGoogleAccounts(appCtx)
+                    }
+                }
             }
         }
+    }
+
+    val addLinkedGoogleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val task = GoogleSignIn.getSignedInAccountFromIntent(res.data)
+        runCatching { task.getResult(ApiException::class.java) }
+            .onSuccess { acc ->
+                val em = acc.email.orEmpty()
+                if (em.isNotBlank()) {
+                    val label = acc.displayName?.takeIf { it.isNotBlank() } ?: em.substringBefore('@')
+                    linkedAccounts = CloudSyncManager.addOrUpdateLinkedGoogleAccount(context, em, label)
+                    statusText = "تمت إضافة حساب Google: $em ($label) ✓"
+                } else {
+                    statusText = "لم يُعد Google بريداً إلكترونياً — جرّب الإضافة اليدوية."
+                }
+            }
+            .onFailure { err ->
+                val apiCode = (err as? ApiException)?.statusCode
+                statusText = "تعذر اختيار حساب Google (رمز ${apiCode ?: "?"}) — يمكنك إدخاله يدوياً أدناه."
+            }
     }
 
     val driveConsentLauncher = rememberLauncherForActivityResult(
@@ -22478,11 +22720,30 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
                         color = NasaqMuted,
                         lineHeight = 16.sp
                     )
+                    Button(
+                        onClick = {
+                            val opts = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                                .requestEmail()
+                                .build()
+                            val client = GoogleSignIn.getClient(context, opts)
+                            // Sign out chooser-only client so Android always displays the account picker for adding another email
+                            client.signOut().addOnCompleteListener {
+                                runCatching { addLinkedGoogleLauncher.launch(client.signInIntent) }
+                                    .onFailure { statusText = "تعذر فتح منتقي حسابات Google: ${it.localizedMessage}" }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0EA5E9), contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.PersonAdd, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("إضافة بريد عبر زر تسجيل دخول Google", fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = newLinkedEmail,
                             onValueChange = { newLinkedEmail = it },
-                            placeholder = { Text("name@gmail.com", fontSize = 11.5.sp) },
+                            placeholder = { Text("أو اكتب name@gmail.com يدوياً", fontSize = 11.sp) },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -22790,8 +23051,8 @@ fun AdminControlScreen() {
     var uploadResult by remember { mutableStateOf<String?>(null) }
 
     var forceUpdateEnabled by remember { mutableStateOf(true) }
-    var minVersionCodeText by remember { mutableStateOf("10022") }
-    var latestVersionName by remember { mutableStateOf("1.9.9") }
+    var minVersionCodeText by remember { mutableStateOf("10023") }
+    var latestVersionName by remember { mutableStateOf("1.9.10") }
     var apkDownloadUrl by remember {
         mutableStateOf("https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.5-release.apk")
     }
@@ -24110,6 +24371,7 @@ fun MediaGalleryScreen(initialVideoUri: String? = null, initialPositionMs: Long 
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var controlsLocked by remember { mutableStateOf(false) }
     var landscapeLocked by remember { mutableStateOf(true) }
+    var desktopWideMode by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var isMuted by remember { mutableStateOf(false) }
     var nightModeEnabled by remember { mutableStateOf(false) }
@@ -24298,12 +24560,33 @@ fun MediaGalleryScreen(initialVideoUri: String? = null, initialPositionMs: Long 
         }
     }
 
+    // Periodically save per-video playback position for reliable resume from last point
+    val videoPosPrefs = remember { context.getSharedPreferences("nasaq_video_resume_v1", Context.MODE_PRIVATE) }
+    LaunchedEffect(selectedVideoUri) {
+        val uri = selectedVideoUri ?: return@LaunchedEffect
+        val key = "pos_" + uri.toString().hashCode()
+        while (true) {
+            delay(3500L)
+            val pos = exoPlayer.currentPosition
+            val dur = exoPlayer.duration
+            if (pos > 2000L && (dur <= 0L || pos < dur - 3000L)) {
+                videoPosPrefs.edit().putLong(key, pos).apply()
+            } else if (dur > 0L && pos >= dur - 3000L) {
+                videoPosPrefs.edit().remove(key).apply()
+            }
+        }
+    }
+
     LaunchedEffect(selectedVideoUri, externalSubtitleUri) {
         selectedVideoUri?.let { uri ->
             runCatching {
-                val resumePos = if (externalSubtitleUri != null) exoPlayer.currentPosition.coerceAtLeast(0L)
-                else if (initialPositionMs > 0L && uri.toString() == initialVideoUri) initialPositionMs
-                else 0L
+                val savedPos = videoPosPrefs.getLong("pos_" + uri.toString().hashCode(), 0L)
+                val resumePos = when {
+                    externalSubtitleUri != null -> exoPlayer.currentPosition.coerceAtLeast(0L)
+                    initialPositionMs > 0L && uri.toString() == initialVideoUri -> initialPositionMs
+                    savedPos > 2000L -> savedPos
+                    else -> 0L
+                }
 
                 val builder = MediaItem.Builder().setUri(uri)
                 externalSubtitleUri?.let { subUri ->
@@ -24317,7 +24600,12 @@ fun MediaGalleryScreen(initialVideoUri: String? = null, initialPositionMs: Long 
                 }
                 exoPlayer.setMediaItem(builder.build())
                 exoPlayer.prepare()
-                if (resumePos > 0L) exoPlayer.seekTo(resumePos)
+                if (resumePos > 0L) {
+                    exoPlayer.seekTo(resumePos)
+                    val m = (resumePos / 60000L).toInt()
+                    val s = ((resumePos / 1000L) % 60L).toInt()
+                    seekToastText = "تم الاستئناف من %02d:%02d".format(m, s)
+                }
                 exoPlayer.setPlaybackSpeed(playbackSpeed)
                 exoPlayer.volume = if (isMuted) 0f else 1f
                 exoPlayer.playWhenReady = true
@@ -24913,6 +25201,32 @@ fun MediaGalleryScreen(initialVideoUri: String? = null, initialPositionMs: Long 
                                         modifier = Modifier.height(32.dp)
                                     ) {
                                         Text(resizeModeLabel(resizeMode), fontSize = 11.sp)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            desktopWideMode = !desktopWideMode
+                                            if (desktopWideMode) {
+                                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                                landscapeLocked = true
+                                                isFullscreen = true
+                                                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                                seekToastText = "وضع سطح المكتب (سينمائي عريض) ✓"
+                                            } else {
+                                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                                seekToastText = "تم الرجوع للوضع العادي"
+                                            }
+                                        },
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = if (desktopWideMode) NasaqGold else Color(0xBB090F1A),
+                                            contentColor = if (desktopWideMode) Color(0xFF041311) else Color.White
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 3.dp),
+                                        modifier = Modifier.height(32.dp)
+                                    ) {
+                                        Icon(Icons.Default.DesktopWindows, null, Modifier.size(14.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("سطح المكتب", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                                     }
                                     FilledTonalButton(
                                         onClick = { isFullscreen = true },
@@ -26425,6 +26739,8 @@ import androidx.compose.ui.unit.sp
 import app.nasaqdeck.android.data.NasaqStorage
 import app.nasaqdeck.android.data.ResumeCheckpoint
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+import app.nasaqdeck.android.pro.ProAiProviderRouter
+import app.nasaqdeck.android.pro.ProAiStorage
 import app.nasaqdeck.android.ui.theme.*
 import com.googlecode.tesseract.android.TessBaseAPI
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -26600,6 +26916,10 @@ fun PdfVoiceReaderScreen(initialPdfUri: String? = null, initialPage: Int = 0) {
     var selectedVoiceName by remember { mutableStateOf<String?>(null) }
     var activeChunkText by remember { mutableStateOf<String?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var smartBusy by remember { mutableStateOf(false) }
+    var smartTitle by remember { mutableStateOf("") }
+    var smartOutput by remember { mutableStateOf("") }
+    var ideaQuery by remember { mutableStateOf("") }
 
     // Warm up Tesseract OCR models in background immediately when opening the reader tab
     LaunchedEffect(Unit) {
@@ -27208,6 +27528,201 @@ fun PdfVoiceReaderScreen(initialPdfUri: String? = null, initialPage: Int = 0) {
                             maxLines = 7,
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                }
+            }
+
+            // Smart Arabic PDF Assistant Card
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0E1B2E)),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, NasaqTeal.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "✨ قارئ PDF الذكي العربي",
+                            color = NasaqTeal,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                        val runSmartAction: (String, String, String) -> Unit = { title, instruction, fallbackMode ->
+                            val cleanText = pageText.trim()
+                            if (cleanText.isBlank()) {
+                                smartTitle = title
+                                smartOutput = "لا يوجد نص مستخرج في هذه الصفحة بعد."
+                            } else {
+                                smartBusy = true
+                                smartTitle = title
+                                smartOutput = "جاري المعالجة..."
+                                scope.launch {
+                                    val aiRes = withContext(Dispatchers.IO) {
+                                        ProAiProviderRouter.generate(
+                                            context = context,
+                                            preferredModel = ProAiStorage.getSelectedModel(context),
+                                            systemInstruction = "أنت مساعد قراءة PDF عربي خبير. أجب بالعربية الواضحة والمنظمة وبإيجاز دقيق دون اختراع معلومات غير موجودة بالنص.",
+                                            userPrompt = "$instruction\n\n---\n${cleanText.take(6500)}",
+                                            temperature = 0.2,
+                                            maxOutputTokens = 1100
+                                        )
+                                    }
+                                    smartOutput = if (aiRes.ok && aiRes.replyText.isNotBlank()) {
+                                        aiRes.replyText
+                                    } else {
+                                        // Clean offline extractive fallback when offline or no AI key configured
+                                        val sents = cleanText.split(Regex("[.\\n؟!]+"))
+                                            .map { it.trim() }.filter { it.length > 18 }
+                                        when (fallbackMode) {
+                                            "table" -> cleanText.lines()
+                                                .filter { it.contains("\t") || it.contains("|") || Regex("\\s{2,}").containsMatchIn(it) }
+                                                .take(25).joinToString("\n").ifBlank { "لم يُعثر على بنية جدول واضحة محلياً (أضف مفتاح AI للتحليل الذكي)." }
+                                            "cards" -> sents.take(6).mapIndexed { i, s ->
+                                                "س${i + 1}: ماذا يوضح النص حول «${s.take(40)}»؟\nج: $s"
+                                            }.joinToString("\n\n").ifBlank { cleanText.take(400) }
+                                            else -> "ملخص محلي سريع (بدون إنترنت/مفتاح):\n" + sents.take(5).joinToString("\n• ", prefix = "• ")
+                                        }
+                                    }
+                                    smartBusy = false
+                                }
+                            }
+                        }
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                FilledTonalButton(
+                                    enabled = !smartBusy && pageText.isNotBlank(),
+                                    onClick = { runSmartAction("ملخص الصفحة ${currentPage + 1}", "لخّص أهم أفكار هذه الصفحة في نقاط عربية واضحة:", "summary") },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("لخّص الصفحة", fontSize = 11.sp) }
+                            }
+                            item {
+                                FilledTonalButton(
+                                    enabled = !smartBusy && pageText.isNotBlank(),
+                                    onClick = { runSmartAction("ترجمة (عربي ↔ إنجليزي)", "ترجم النص التالي بدقة طبيعية (إذا كان عربياً ترجمه للإنجليزية، وإذا كان إنجليزياً أو مختلطاً ترجمه للعربية):", "summary") },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("ترجم", fontSize = 11.sp) }
+                            }
+                            item {
+                                FilledTonalButton(
+                                    enabled = !smartBusy && pageText.isNotBlank(),
+                                    onClick = { runSmartAction("استخراج الجداول", "استخرج أي جداول أو قوائم بيانات من هذا النص ونسّقها كجدول Markdown واضح:", "table") },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("استخرج جدول", fontSize = 11.sp) }
+                            }
+                            item {
+                                FilledTonalButton(
+                                    enabled = !smartBusy && pageText.isNotBlank(),
+                                    onClick = { runSmartAction("بطاقات مراجعة", "أنشئ 4 إلى 6 بطاقات مراجعة للمذاكرة (سؤال وجواب) مستخلصة من أهم حقائق هذه الصفحة:", "cards") },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("بطاقات مراجعة", fontSize = 11.sp) }
+                            }
+                        }
+
+                        // Multi-page semantic / keyword idea search inside entire PDF
+                        if (sourceType == ReaderSourceType.PDF && sourceUri != null) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = ideaQuery,
+                                    onValueChange = { ideaQuery = it },
+                                    placeholder = { Text("ابحث عن فكرة داخل الكتاب...", fontSize = 11.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    enabled = !smartBusy && ideaQuery.isNotBlank(),
+                                    onClick = {
+                                        val q = ideaQuery.trim()
+                                        val pdfUri = sourceUri ?: return@Button
+                                        smartBusy = true
+                                        smartTitle = "بحث عن فكرة: $q"
+                                        smartOutput = "جاري فحص صفحات PDF..."
+                                        scope.launch {
+                                            val result = withContext(Dispatchers.IO) {
+                                                val terms = q.lowercase().split(Regex("\\s+")).filter { it.length >= 2 }
+                                                val hits = mutableListOf<Pair<Int, String>>()
+                                                runCatching {
+                                                    context.contentResolver.openInputStream(pdfUri)?.use { ins ->
+                                                        PDDocument.load(ins).use { doc ->
+                                                            val stripper = PDFTextStripper()
+                                                            val maxScan = doc.numberOfPages.coerceAtMost(80)
+                                                            for (p in 1..maxScan) {
+                                                                stripper.startPage = p
+                                                                stripper.endPage = p
+                                                                val txt = stripper.getText(doc).orEmpty()
+                                                                val low = txt.lowercase()
+                                                                val score = terms.count { low.contains(it) }
+                                                                if (score > 0) {
+                                                                    val matchIdx = terms.mapNotNull { low.indexOf(it).takeIf { i -> i >= 0 } }.minOrNull() ?: 0
+                                                                    val snippet = txt.substring((matchIdx - 45).coerceAtLeast(0), (matchIdx + 140).coerceAtMost(txt.length))
+                                                                        .replace('\n', ' ').trim()
+                                                                    hits.add(score to "ص$p: ...$snippet...")
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if (hits.isEmpty()) "لم يُعثر على تطابق مباشر لعبارة «$q» في أول 80 صفحة."
+                                                else hits.sortedByDescending { it.first }.take(12).joinToString("\n\n") { it.second }
+                                            }
+                                            smartOutput = result
+                                            smartBusy = false
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(Icons.Default.Search, null, Modifier.size(16.dp))
+                                }
+                            }
+                        }
+
+                        if (smartBusy) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = NasaqTeal)
+                        }
+                        if (smartOutput.isNotBlank()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF0A1220))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(smartTitle, color = NasaqGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    TextButton(
+                                        enabled = ttsReady && smartOutput.isNotBlank(),
+                                        onClick = {
+                                            speakNaturalConnected(
+                                                tts = tts,
+                                                rawText = smartOutput,
+                                                rate = speechRate,
+                                                pitch = speechPitch,
+                                                arabicVoices = arabicVoices,
+                                                preferredVoiceName = selectedVoiceName,
+                                                connectedFlow = naturalFlowMode,
+                                                onFirstParagraph = { activeChunkText = it }
+                                            )
+                                            isSpeaking = true
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Icon(Icons.Default.VolumeUp, null, Modifier.size(15.dp), tint = NasaqTeal)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("اقرأ بصوت عالٍ", fontSize = 10.5.sp, color = NasaqTeal)
+                                    }
+                                }
+                                Text(smartOutput, color = Color(0xFFE2E8F0), fontSize = 12.sp, lineHeight = 19.sp)
+                            }
+                        }
                     }
                 }
             }
@@ -29542,6 +30057,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -29552,6 +30068,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -29701,21 +30218,41 @@ fun ProAiBrowserScreen(
                             Icon(Icons.Default.Refresh, contentDescription = "تحديث", modifier = Modifier.size(17.dp))
                         }
 
-                        OutlinedTextField(
-                            value = addressInput,
-                            onValueChange = { addressInput = it },
-                            singleLine = true,
-                            placeholder = { Text("ابحث أو اكتب رابط...", fontSize = 11.sp) },
-                            textStyle = LocalTextStyle.current.copy(fontSize = 11.sp),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                            keyboardActions = KeyboardActions(
-                                onGo = { activeTab?.let { ProBrowserManager.navigate(it.id, addressInput) } }
-                            ),
-                            shape = RoundedCornerShape(10.dp),
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 38.dp, max = 42.dp)
-                        )
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF0B1220))
+                                .border(1.dp, Color(0xFF475569), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (addressInput.isBlank()) {
+                                Text(
+                                    "ابحث أو اكتب رابط...",
+                                    fontSize = 11.5.sp,
+                                    color = NasaqMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = addressInput,
+                                onValueChange = { addressInput = it },
+                                singleLine = true,
+                                textStyle = LocalTextStyle.current.copy(
+                                    color = Color.White,
+                                    fontSize = 11.5.sp
+                                ),
+                                cursorBrush = SolidColor(NasaqTeal),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardActions = KeyboardActions(
+                                    onGo = { activeTab?.let { ProBrowserManager.navigate(it.id, addressInput) } }
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
 
                         // One-tap LIVE in-place Translate Page to Arabic (ZERO reload — keeps sessions alive!)
                         val isTranslated = activeTab?.let { it.isTranslated || ProBrowserManager.isTranslatedUrl(it.url) } == true
@@ -30132,6 +30669,39 @@ fun ProAiBrowserScreen(
                         ) {
                             Text("نسخ الرابط", fontSize = 10.5.sp, color = Color(0xFF93C5FD))
                         }
+                    }
+                }
+            }
+        }
+
+        // Honest Cloudflare / Bot Challenge Banner (cannot & will not auto-bypass)
+        val isCloudflareChallenge = activeTab != null && (
+            activeTab.url.contains("challenges.cloudflare.com", ignoreCase = true) ||
+                activeTab.url.contains("__cf_chl", ignoreCase = true) ||
+                activeTab.title.contains("just a moment", ignoreCase = true) ||
+                activeTab.title.contains("checking your browser", ignoreCase = true) ||
+                activeTab.title.contains("attention required", ignoreCase = true)
+            )
+        AnimatedVisibility(visible = isCloudflareChallenge) {
+            Surface(color = Color(0xFF1E293B)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "🛡 تحقق أمان Cloudflare — أكمل التحقق يدوياً أو افتح الصفحة في Chrome ثم تابع.",
+                        color = Color(0xFFFDE68A),
+                        fontSize = 11.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { activeTab?.let { ProBrowserManager.openInExternalChrome(context, it.url) } },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("Chrome", fontSize = 11.sp, color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -31468,6 +32038,21 @@ private fun queryDisplayName(context: Context, uri: Uri): String {
     }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment.orEmpty().substringAfterLast('/')
 }
 
+private fun looksLikeZipUri(context: Context, uri: Uri): Boolean {
+    val name = queryDisplayName(context, uri).lowercase()
+    if (name.endsWith(".zip") || name.endsWith(".xzip")) return true
+    val mime = runCatching { context.contentResolver.getType(uri).orEmpty().lowercase() }.getOrDefault("")
+    if (mime.contains("zip")) return true
+    return runCatching {
+        context.contentResolver.openInputStream(uri)?.use { ins ->
+            val hdr = ByteArray(4)
+            val n = ins.read(hdr)
+            n >= 4 && hdr[0] == 0x50.toByte() && hdr[1] == 0x4B.toByte() &&
+                (hdr[2] == 0x03.toByte() || hdr[2] == 0x05.toByte() || hdr[2] == 0x07.toByte())
+        } ?: false
+    }.getOrDefault(false)
+}
+
 private data class ImportAuditEntry(
     val path: String,
     val status: String, // ACCEPTED, REJECTED_BINARY, SKIPPED_SIZE, SKIPPED_NON_TEXT, SKIPPED_BINARY_BYTES, BLOCKED_PATH, ERROR
@@ -31818,11 +32403,21 @@ fun SourceStudyScreen(onBack: () -> Unit) {
         ProAiStorage.getApiKey(context).isNotBlank() || ProSecretsVault.loadGeminiKeys(context).isNotEmpty()
     }
 
-    val filteredFiles = remember(importedFiles, searchQuery) {
+    var selectedFolder by remember { mutableStateOf("الكل") }
+    val folderOptions = remember(importedFiles) {
+        val dirs = importedFiles.map { f ->
+            val slash = f.path.lastIndexOf('/')
+            if (slash > 0) f.path.substring(0, slash) else "(الجذر)"
+        }.distinct().sorted()
+        listOf("الكل") + dirs
+    }
+    val filteredFiles = remember(importedFiles, searchQuery, selectedFolder) {
         val q = searchQuery.trim().lowercase()
-        if (q.isBlank()) importedFiles
-        else importedFiles.filter { f ->
-            f.path.lowercase().contains(q) || f.content.lowercase().contains(q)
+        importedFiles.filter { f ->
+            val folder = f.path.lastIndexOf('/').let { if (it > 0) f.path.substring(0, it) else "(الجذر)" }
+            val matchFolder = selectedFolder == "الكل" || folder == selectedFolder
+            val matchQuery = q.isBlank() || f.path.lowercase().contains(q) || f.content.lowercase().contains(q)
+            matchFolder && matchQuery
         }
     }
 
@@ -31830,7 +32425,8 @@ fun SourceStudyScreen(onBack: () -> Unit) {
         if (uri != null) {
             isImporting = true
             scope.launch {
-                val res = importSourceZip(context, uri)
+                val res = if (looksLikeZipUri(context, uri)) importSourceZip(context, uri) else importIndividualSourceFiles(context, listOf(uri))
+                selectedFolder = "الكل"
                 importedFiles = res.files
                 selectedFilePath = res.files.firstOrNull()?.path
                 statusMessage = res.statusMessage
@@ -31870,11 +32466,12 @@ fun SourceStudyScreen(onBack: () -> Unit) {
     LaunchedEffect(Unit) {
         val pendingUri = ProBrowserDownloads.consumePendingSourceStudyUri() ?: return@LaunchedEffect
         isImporting = true
-        val res = if (queryDisplayName(context, pendingUri).lowercase().endsWith(".zip")) {
+        val res = if (looksLikeZipUri(context, pendingUri)) {
             importSourceZip(context, pendingUri)
         } else {
             importIndividualSourceFiles(context, listOf(pendingUri))
         }
+        selectedFolder = "الكل"
         importedFiles = res.files
         selectedFilePath = res.files.firstOrNull()?.path
         statusMessage = "من مدير التنزيلات: ${res.statusMessage}"
@@ -32211,6 +32808,31 @@ fun SourceStudyScreen(onBack: () -> Unit) {
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+
+                        // Folder filter chips (shows extracted ZIP folders cleanly)
+                        if (folderOptions.size > 2) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                folderOptions.forEach { folder ->
+                                    val active = selectedFolder == folder
+                                    FilterChip(
+                                        selected = active,
+                                        onClick = { selectedFolder = folder },
+                                        label = {
+                                            Text(
+                                                if (folder == "الكل") "الكل (${importedFiles.size})" else "📁 $folder",
+                                                fontSize = 10.5.sp,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
 
                         // File selector strip
                         LazyColumn(
@@ -33240,9 +33862,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+import app.nasaqdeck.android.pro.ProAiProviderRouter
+import app.nasaqdeck.android.pro.ProAiStorage
 import app.nasaqdeck.android.ui.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -33353,6 +33981,12 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var isErrorMsg by remember { mutableStateOf(false) }
     var autoContinue by remember { mutableStateOf(true) }
+    var smartVadEnabled by remember { mutableStateOf(false) }
+    var preferOfflineStt by remember { mutableStateOf(false) }
+    var lastVoiceActivityMs by remember { mutableLongStateOf(0L) }
+    var pocketSummary by remember { mutableStateOf("") }
+    var pocketBusy by remember { mutableStateOf(false) }
+    val memoScope = rememberCoroutineScope()
 
     var activeRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var activeAudioFile by remember { mutableStateOf<File?>(null) }
@@ -33547,7 +34181,7 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, langCode)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langCode)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            // Do NOT force EXTRA_PREFER_OFFLINE=true because Arabic offline packs are missing on many devices
+            if (preferOfflineStt) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
         }
@@ -33661,12 +34295,24 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(isRecording, recordMode) {
+    LaunchedEffect(isRecording, recordMode, smartVadEnabled) {
+        lastVoiceActivityMs = System.currentTimeMillis()
         while (isRecording) {
-            elapsedSec = ((System.currentTimeMillis() - recordingStartMs) / 1000L).toInt().coerceAtLeast(0)
+            val now = System.currentTimeMillis()
+            elapsedSec = ((now - recordingStartMs) / 1000L).toInt().coerceAtLeast(0)
             if (recordMode == "audio") {
                 val amp = runCatching { activeRecorder?.maxAmplitude ?: 0 }.getOrDefault(0)
                 micLevel = (amp / 18_000f).coerceIn(0f, 1f)
+                if (smartVadEnabled) {
+                    if (amp > 1_400) {
+                        lastVoiceActivityMs = now
+                    } else if (elapsedSec >= 3 && now - lastVoiceActivityMs >= 4_000L) {
+                        stopAudioRecorder(saveResult = true)
+                        statusMsg = "المسجّل الذكي: توقف تلقائياً بعد 4 ثوانٍ من السكوت ✓"
+                        isErrorMsg = false
+                        break
+                    }
+                }
             }
             delay(180L)
         }
@@ -33713,6 +34359,63 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
             }
             context.startActivity(Intent.createChooser(i, "مشاركة المذكرة النصية"))
         }
+    }
+
+    fun formatSrtTimestamp(totalMs: Long): String {
+        val h = totalMs / 3_600_000L
+        val m = (totalMs % 3_600_000L) / 60_000L
+        val s = (totalMs % 60_000L) / 1000L
+        val ms = totalMs % 1000L
+        return String.format(Locale.US, "%02d:%02d:%02d,%03d", h, m, s, ms)
+    }
+
+    fun exportMemoAsSrt(memo: LocalVoiceMemo) {
+        val body = memo.body.trim()
+        if (body.isBlank()) {
+            statusMsg = "أضف نصاً للمذكرة أولاً لتصدير ملف ترجمة .srt"
+            isErrorMsg = true
+            return
+        }
+        val chunks = body.split(Regex("[.\\n؟!،]+")).map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { listOf(body) }
+        val totalMs = (memo.durationSec.coerceAtLeast(chunks.size * 2) * 1000L)
+        val stepMs = (totalMs / chunks.size.coerceAtLeast(1)).coerceAtLeast(1500L)
+        val srt = buildString {
+            chunks.forEachIndexed { idx, line ->
+                val start = idx * stepMs
+                val end = start + stepMs - 100L
+                appendLine(idx + 1)
+                appendLine("${formatSrtTimestamp(start)} --> ${formatSrtTimestamp(end.coerceAtLeast(start + 500L))}")
+                appendLine(line)
+                appendLine()
+            }
+        }
+        runCatching {
+            val outDir = File(context.filesDir, "NasaqDeck").apply { mkdirs() }
+            val safeName = "memo_${memo.id.take(8)}.srt"
+            val f = File(outDir, safeName)
+            f.writeText(srt, Charsets.UTF_8)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(shareIntent, "تصدير ملف ترجمة .srt"))
+            statusMsg = "تم تصدير $safeName (${chunks.size} مقطع) ✓"
+            isErrorMsg = false
+        }.onFailure { err ->
+            statusMsg = "تعذر تصدير .srt: ${err.localizedMessage}"
+            isErrorMsg = true
+        }
+    }
+
+    fun formatHeuristicSpeakers(text: String): String {
+        val parts = text.split(Regex("\\n+|(?<=[.؟!])\\s+")).map { it.trim() }.filter { it.isNotBlank() }
+        if (parts.size <= 1) return text
+        return parts.mapIndexed { idx, line ->
+            val spk = if (idx % 2 == 0) "متحدث 1" else "متحدث 2"
+            "$spk: $line"
+        }.joinToString("\n")
     }
 
     Scaffold(
@@ -34091,6 +34794,90 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                 }
             }
 
+            // Smart Recorder (VAD), Offline STT Toggle & Pocket Memory Daily Summary Card
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0E1B2E)),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Color(0xFF1E3A5F), RoundedCornerShape(16.dp))
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("⚡ أدوات المفكرة الذكية", color = NasaqTeal, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("المسجّل الذكي (إيقاف تلقائي بعد 4ث سكوت)", color = Color.White, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = smartVadEnabled, onCheckedChange = { smartVadEnabled = it })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("تفضيل تحويل نص أوفلاين (EXTRA_PREFER_OFFLINE)", color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = preferOfflineStt, onCheckedChange = { preferOfflineStt = it })
+                        }
+                        Text(
+                            "ملاحظة صريحة: حزمة Whisper المحلية (150–480MB) غير مدمجة داخل الـ APK لئلا يتضخم حجم التطبيق؛ يعمل تحويل النص عبر محرك النظام العربي وتقسيم المتحدثين حسب الوقفات.",
+                            color = NasaqMuted,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = !pocketBusy && memos.isNotEmpty(),
+                                onClick = {
+                                    val todayCal = java.util.Calendar.getInstance().apply {
+                                        set(java.util.Calendar.HOUR_OF_DAY, 0)
+                                        set(java.util.Calendar.MINUTE, 0)
+                                        set(java.util.Calendar.SECOND, 0)
+                                    }.timeInMillis
+                                    val todays = memos.filter { it.createdAtMs >= todayCal }.ifEmpty { memos.take(5) }
+                                    val joined = todays.joinToString("\n") { "- [${it.category}] ${it.title}: ${it.body.take(300)}" }
+                                    pocketBusy = true
+                                    pocketSummary = "جاري تلخيص تسجيلات اليوم..."
+                                    memoScope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            ProAiProviderRouter.generate(
+                                                context = context,
+                                                preferredModel = ProAiStorage.getSelectedModel(context),
+                                                systemInstruction = "أنت مساعد ذاكرة جيب عربية. لخّص مذكرات اليوم في نقاط واضحة مع أبرز المهام والأفكار.",
+                                                userPrompt = joined.take(5000),
+                                                temperature = 0.2,
+                                                maxOutputTokens = 700
+                                            )
+                                        }
+                                        pocketSummary = if (res.ok && res.replyText.isNotBlank()) res.replyText
+                                        else "ملخص محلي (${todays.size} مذكرات):\n" + todays.joinToString("\n") { "• ${it.title} (${it.category}) — ${it.durationSec}ث" }
+                                        pocketBusy = false
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = NasaqGold, contentColor = Color(0xFF041311)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text("🧠 ذاكرة الجيب (ملخص اليوم)", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            }
+                        }
+                        if (pocketSummary.isNotBlank()) {
+                            Text(
+                                pocketSummary,
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 11.5.sp,
+                                lineHeight = 17.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF091221), RoundedCornerShape(10.dp))
+                                    .padding(9.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -34215,6 +35002,25 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                                     Icon(Icons.Default.Edit, "تعديل", tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp))
                                 }
                                 if (memo.body.isNotBlank()) {
+                                    TextButton(
+                                        onClick = { exportMemoAsSrt(memo) },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Text(".srt", color = Color(0xFFA78BFA), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            draftBody = formatHeuristicSpeakers(memo.body)
+                                            draftTitle = memo.title
+                                            draftCategory = memo.category
+                                            editingMemoId = memo.id
+                                            statusMsg = "تم تقسيم النص تلقائياً حسب الوقفات (متحدث 1 / متحدث 2) — راجعه بالأعلى"
+                                            isErrorMsg = false
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("متحدثين", color = Color(0xFF38BDF8), fontSize = 10.5.sp)
+                                    }
                                     IconButton(onClick = { copyToClipboard(memo.title, memo.body) }) {
                                         Icon(Icons.Default.ContentCopy, "نسخ", tint = NasaqTeal, modifier = Modifier.size(18.dp))
                                     }
@@ -38891,6 +39697,12 @@ jobs:
           if [ -f exports/NasaqDeck-Pro-Code-Full.txt ]; then
             cp exports/NasaqDeck-Pro-Code-Full.txt dist-apk/exports/NasaqDeck-Pro-Code-Full.txt
           fi
+          if [ -f exports/NasaqDeck-Pro-Part1-Core.txt ]; then
+            cp exports/NasaqDeck-Pro-Part1-Core.txt dist-apk/exports/NasaqDeck-Pro-Part1-Core.txt
+          fi
+          if [ -f exports/NasaqDeck-Pro-Part2-UI.txt ]; then
+            cp exports/NasaqDeck-Pro-Part2-UI.txt dist-apk/exports/NasaqDeck-Pro-Part2-UI.txt
+          fi
           if [ -f exports/EXPORT-INFO.txt ]; then
             cp exports/EXPORT-INFO.txt dist-apk/exports/EXPORT-INFO.txt
           fi
@@ -39000,4 +39812,4 @@ jobs:
         uses: actions/deploy-pages@v4
 
 
-# === END OF EXPORT (files=99, bodyBytes=1950068, sha256=8232051acba1ccf87e20bad8130b30f0188b7387f42c282ee896e4965bf4f3da) ===
+# === END OF EXPORT (files=99, bodyBytes=2000974, sha256=8ada24eb53ce2c221833fab3bf2dd815db9dc2c842b570fed7a307a368b8bec7) ===

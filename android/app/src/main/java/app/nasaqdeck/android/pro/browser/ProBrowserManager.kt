@@ -945,8 +945,37 @@ object ProBrowserManager {
                     category = if (token.isNotBlank() && password.isBlank()) SecretEntry.CATEGORY_API_KEY else SecretEntry.CATEGORY_ACCOUNT,
                     autoCaptured = true
                 )
+                if (token.isNotBlank()) {
+                    val slot = ProSecretsVault.addCapturedApiKeyIfFull(ctx, token, host)
+                    if (slot != null) {
+                        TempDiagnosticsInspector.log("PRO_BROWSER_VAULT", "Auto-added AI key slot: ${slot.label} (${slot.provider})")
+                    }
+                }
                 if (saved != null) {
                     TempDiagnosticsInspector.log("PRO_BROWSER_VAULT", "Auto-captured browser secret for $host")
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onCopiedKey(token: String, host: String, url: String) {
+            if (!ProSecretsVault.isAutoCaptureEnabled(ctx)) return
+            val clean = token.trim()
+            if (clean.isBlank() || ProSecretsVault.isMaskedApiKey(clean)) return
+            runCatching {
+                val safeHost = host.ifBlank { "browser" }
+                ProSecretsVault.mergeCapturedSecret(
+                    context = ctx,
+                    siteOrPackage = safeHost,
+                    url = url,
+                    apiTokenOrKey = clean,
+                    titleHint = "مفتاح API ($safeHost)",
+                    category = SecretEntry.CATEGORY_API_KEY,
+                    autoCaptured = true
+                )
+                val slot = ProSecretsVault.addCapturedApiKeyIfFull(ctx, clean, safeHost)
+                if (slot != null) {
+                    TempDiagnosticsInspector.log("PRO_BROWSER_VAULT", "Copied full AI key added as ${slot.label}")
                 }
             }
         }

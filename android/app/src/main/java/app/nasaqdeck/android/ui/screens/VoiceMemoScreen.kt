@@ -45,9 +45,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+import app.nasaqdeck.android.pro.ProAiProviderRouter
+import app.nasaqdeck.android.pro.ProAiStorage
 import app.nasaqdeck.android.ui.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -158,6 +164,12 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var isErrorMsg by remember { mutableStateOf(false) }
     var autoContinue by remember { mutableStateOf(true) }
+    var smartVadEnabled by remember { mutableStateOf(false) }
+    var preferOfflineStt by remember { mutableStateOf(false) }
+    var lastVoiceActivityMs by remember { mutableLongStateOf(0L) }
+    var pocketSummary by remember { mutableStateOf("") }
+    var pocketBusy by remember { mutableStateOf(false) }
+    val memoScope = rememberCoroutineScope()
 
     var activeRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var activeAudioFile by remember { mutableStateOf<File?>(null) }
@@ -352,7 +364,7 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, langCode)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langCode)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            // Do NOT force EXTRA_PREFER_OFFLINE=true because Arabic offline packs are missing on many devices
+            if (preferOfflineStt) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
         }
@@ -466,12 +478,24 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(isRecording, recordMode) {
+    LaunchedEffect(isRecording, recordMode, smartVadEnabled) {
+        lastVoiceActivityMs = System.currentTimeMillis()
         while (isRecording) {
-            elapsedSec = ((System.currentTimeMillis() - recordingStartMs) / 1000L).toInt().coerceAtLeast(0)
+            val now = System.currentTimeMillis()
+            elapsedSec = ((now - recordingStartMs) / 1000L).toInt().coerceAtLeast(0)
             if (recordMode == "audio") {
                 val amp = runCatching { activeRecorder?.maxAmplitude ?: 0 }.getOrDefault(0)
                 micLevel = (amp / 18_000f).coerceIn(0f, 1f)
+                if (smartVadEnabled) {
+                    if (amp > 1_400) {
+                        lastVoiceActivityMs = now
+                    } else if (elapsedSec >= 3 && now - lastVoiceActivityMs >= 4_000L) {
+                        stopAudioRecorder(saveResult = true)
+                        statusMsg = "المسجّل الذكي: توقف تلقائياً بعد 4 ثوانٍ من السكوت ✓"
+                        isErrorMsg = false
+                        break
+                    }
+                }
             }
             delay(180L)
         }
@@ -518,6 +542,63 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
             }
             context.startActivity(Intent.createChooser(i, "مشاركة المذكرة النصية"))
         }
+    }
+
+    fun formatSrtTimestamp(totalMs: Long): String {
+        val h = totalMs / 3_600_000L
+        val m = (totalMs % 3_600_000L) / 60_000L
+        val s = (totalMs % 60_000L) / 1000L
+        val ms = totalMs % 1000L
+        return String.format(Locale.US, "%02d:%02d:%02d,%03d", h, m, s, ms)
+    }
+
+    fun exportMemoAsSrt(memo: LocalVoiceMemo) {
+        val body = memo.body.trim()
+        if (body.isBlank()) {
+            statusMsg = "أضف نصاً للمذكرة أولاً لتصدير ملف ترجمة .srt"
+            isErrorMsg = true
+            return
+        }
+        val chunks = body.split(Regex("[.\\n؟!،]+")).map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { listOf(body) }
+        val totalMs = (memo.durationSec.coerceAtLeast(chunks.size * 2) * 1000L)
+        val stepMs = (totalMs / chunks.size.coerceAtLeast(1)).coerceAtLeast(1500L)
+        val srt = buildString {
+            chunks.forEachIndexed { idx, line ->
+                val start = idx * stepMs
+                val end = start + stepMs - 100L
+                appendLine(idx + 1)
+                appendLine("${formatSrtTimestamp(start)} --> ${formatSrtTimestamp(end.coerceAtLeast(start + 500L))}")
+                appendLine(line)
+                appendLine()
+            }
+        }
+        runCatching {
+            val outDir = File(context.filesDir, "NasaqDeck").apply { mkdirs() }
+            val safeName = "memo_${memo.id.take(8)}.srt"
+            val f = File(outDir, safeName)
+            f.writeText(srt, Charsets.UTF_8)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(shareIntent, "تصدير ملف ترجمة .srt"))
+            statusMsg = "تم تصدير $safeName (${chunks.size} مقطع) ✓"
+            isErrorMsg = false
+        }.onFailure { err ->
+            statusMsg = "تعذر تصدير .srt: ${err.localizedMessage}"
+            isErrorMsg = true
+        }
+    }
+
+    fun formatHeuristicSpeakers(text: String): String {
+        val parts = text.split(Regex("\\n+|(?<=[.؟!])\\s+")).map { it.trim() }.filter { it.isNotBlank() }
+        if (parts.size <= 1) return text
+        return parts.mapIndexed { idx, line ->
+            val spk = if (idx % 2 == 0) "متحدث 1" else "متحدث 2"
+            "$spk: $line"
+        }.joinToString("\n")
     }
 
     Scaffold(
@@ -896,6 +977,90 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                 }
             }
 
+            // Smart Recorder (VAD), Offline STT Toggle & Pocket Memory Daily Summary Card
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0E1B2E)),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Color(0xFF1E3A5F), RoundedCornerShape(16.dp))
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("⚡ أدوات المفكرة الذكية", color = NasaqTeal, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("المسجّل الذكي (إيقاف تلقائي بعد 4ث سكوت)", color = Color.White, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = smartVadEnabled, onCheckedChange = { smartVadEnabled = it })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("تفضيل تحويل نص أوفلاين (EXTRA_PREFER_OFFLINE)", color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = preferOfflineStt, onCheckedChange = { preferOfflineStt = it })
+                        }
+                        Text(
+                            "ملاحظة صريحة: حزمة Whisper المحلية (150–480MB) غير مدمجة داخل الـ APK لئلا يتضخم حجم التطبيق؛ يعمل تحويل النص عبر محرك النظام العربي وتقسيم المتحدثين حسب الوقفات.",
+                            color = NasaqMuted,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = !pocketBusy && memos.isNotEmpty(),
+                                onClick = {
+                                    val todayCal = java.util.Calendar.getInstance().apply {
+                                        set(java.util.Calendar.HOUR_OF_DAY, 0)
+                                        set(java.util.Calendar.MINUTE, 0)
+                                        set(java.util.Calendar.SECOND, 0)
+                                    }.timeInMillis
+                                    val todays = memos.filter { it.createdAtMs >= todayCal }.ifEmpty { memos.take(5) }
+                                    val joined = todays.joinToString("\n") { "- [${it.category}] ${it.title}: ${it.body.take(300)}" }
+                                    pocketBusy = true
+                                    pocketSummary = "جاري تلخيص تسجيلات اليوم..."
+                                    memoScope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            ProAiProviderRouter.generate(
+                                                context = context,
+                                                preferredModel = ProAiStorage.getSelectedModel(context),
+                                                systemInstruction = "أنت مساعد ذاكرة جيب عربية. لخّص مذكرات اليوم في نقاط واضحة مع أبرز المهام والأفكار.",
+                                                userPrompt = joined.take(5000),
+                                                temperature = 0.2,
+                                                maxOutputTokens = 700
+                                            )
+                                        }
+                                        pocketSummary = if (res.ok && res.replyText.isNotBlank()) res.replyText
+                                        else "ملخص محلي (${todays.size} مذكرات):\n" + todays.joinToString("\n") { "• ${it.title} (${it.category}) — ${it.durationSec}ث" }
+                                        pocketBusy = false
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = NasaqGold, contentColor = Color(0xFF041311)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text("🧠 ذاكرة الجيب (ملخص اليوم)", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            }
+                        }
+                        if (pocketSummary.isNotBlank()) {
+                            Text(
+                                pocketSummary,
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 11.5.sp,
+                                lineHeight = 17.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF091221), RoundedCornerShape(10.dp))
+                                    .padding(9.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -1020,6 +1185,25 @@ fun VoiceMemoScreen(onBack: () -> Unit) {
                                     Icon(Icons.Default.Edit, "تعديل", tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp))
                                 }
                                 if (memo.body.isNotBlank()) {
+                                    TextButton(
+                                        onClick = { exportMemoAsSrt(memo) },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Text(".srt", color = Color(0xFFA78BFA), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            draftBody = formatHeuristicSpeakers(memo.body)
+                                            draftTitle = memo.title
+                                            draftCategory = memo.category
+                                            editingMemoId = memo.id
+                                            statusMsg = "تم تقسيم النص تلقائياً حسب الوقفات (متحدث 1 / متحدث 2) — راجعه بالأعلى"
+                                            isErrorMsg = false
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("متحدثين", color = Color(0xFF38BDF8), fontSize = 10.5.sp)
+                                    }
                                     IconButton(onClick = { copyToClipboard(memo.title, memo.body) }) {
                                         Icon(Icons.Default.ContentCopy, "نسخ", tint = NasaqTeal, modifier = Modifier.size(18.dp))
                                     }

@@ -120,6 +120,21 @@ private fun queryDisplayName(context: Context, uri: Uri): String {
     }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment.orEmpty().substringAfterLast('/')
 }
 
+private fun looksLikeZipUri(context: Context, uri: Uri): Boolean {
+    val name = queryDisplayName(context, uri).lowercase()
+    if (name.endsWith(".zip") || name.endsWith(".xzip")) return true
+    val mime = runCatching { context.contentResolver.getType(uri).orEmpty().lowercase() }.getOrDefault("")
+    if (mime.contains("zip")) return true
+    return runCatching {
+        context.contentResolver.openInputStream(uri)?.use { ins ->
+            val hdr = ByteArray(4)
+            val n = ins.read(hdr)
+            n >= 4 && hdr[0] == 0x50.toByte() && hdr[1] == 0x4B.toByte() &&
+                (hdr[2] == 0x03.toByte() || hdr[2] == 0x05.toByte() || hdr[2] == 0x07.toByte())
+        } ?: false
+    }.getOrDefault(false)
+}
+
 private data class ImportAuditEntry(
     val path: String,
     val status: String, // ACCEPTED, REJECTED_BINARY, SKIPPED_SIZE, SKIPPED_NON_TEXT, SKIPPED_BINARY_BYTES, BLOCKED_PATH, ERROR
@@ -470,11 +485,21 @@ fun SourceStudyScreen(onBack: () -> Unit) {
         ProAiStorage.getApiKey(context).isNotBlank() || ProSecretsVault.loadGeminiKeys(context).isNotEmpty()
     }
 
-    val filteredFiles = remember(importedFiles, searchQuery) {
+    var selectedFolder by remember { mutableStateOf("الكل") }
+    val folderOptions = remember(importedFiles) {
+        val dirs = importedFiles.map { f ->
+            val slash = f.path.lastIndexOf('/')
+            if (slash > 0) f.path.substring(0, slash) else "(الجذر)"
+        }.distinct().sorted()
+        listOf("الكل") + dirs
+    }
+    val filteredFiles = remember(importedFiles, searchQuery, selectedFolder) {
         val q = searchQuery.trim().lowercase()
-        if (q.isBlank()) importedFiles
-        else importedFiles.filter { f ->
-            f.path.lowercase().contains(q) || f.content.lowercase().contains(q)
+        importedFiles.filter { f ->
+            val folder = f.path.lastIndexOf('/').let { if (it > 0) f.path.substring(0, it) else "(الجذر)" }
+            val matchFolder = selectedFolder == "الكل" || folder == selectedFolder
+            val matchQuery = q.isBlank() || f.path.lowercase().contains(q) || f.content.lowercase().contains(q)
+            matchFolder && matchQuery
         }
     }
 
@@ -482,7 +507,8 @@ fun SourceStudyScreen(onBack: () -> Unit) {
         if (uri != null) {
             isImporting = true
             scope.launch {
-                val res = importSourceZip(context, uri)
+                val res = if (looksLikeZipUri(context, uri)) importSourceZip(context, uri) else importIndividualSourceFiles(context, listOf(uri))
+                selectedFolder = "الكل"
                 importedFiles = res.files
                 selectedFilePath = res.files.firstOrNull()?.path
                 statusMessage = res.statusMessage
@@ -522,11 +548,12 @@ fun SourceStudyScreen(onBack: () -> Unit) {
     LaunchedEffect(Unit) {
         val pendingUri = ProBrowserDownloads.consumePendingSourceStudyUri() ?: return@LaunchedEffect
         isImporting = true
-        val res = if (queryDisplayName(context, pendingUri).lowercase().endsWith(".zip")) {
+        val res = if (looksLikeZipUri(context, pendingUri)) {
             importSourceZip(context, pendingUri)
         } else {
             importIndividualSourceFiles(context, listOf(pendingUri))
         }
+        selectedFolder = "الكل"
         importedFiles = res.files
         selectedFilePath = res.files.firstOrNull()?.path
         statusMessage = "من مدير التنزيلات: ${res.statusMessage}"
@@ -863,6 +890,31 @@ fun SourceStudyScreen(onBack: () -> Unit) {
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+
+                        // Folder filter chips (shows extracted ZIP folders cleanly)
+                        if (folderOptions.size > 2) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                folderOptions.forEach { folder ->
+                                    val active = selectedFolder == folder
+                                    FilterChip(
+                                        selected = active,
+                                        onClick = { selectedFolder = folder },
+                                        label = {
+                                            Text(
+                                                if (folder == "الكل") "الكل (${importedFiles.size})" else "📁 $folder",
+                                                fontSize = 10.5.sp,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
 
                         // File selector strip
                         LazyColumn(

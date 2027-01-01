@@ -41,9 +41,9 @@ data class MultiProviderCallResult(
  */
 object ProAiProviderRouter {
     private const val GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-    private const val FAST_CONNECT_TIMEOUT_MS = 6_000
-    private const val FAST_READ_TIMEOUT_MS = 12_000
-    private const val HEAVY_READ_TIMEOUT_MS = 8_500
+    private const val FAST_CONNECT_TIMEOUT_MS = 5_500
+    private const val FAST_READ_TIMEOUT_MS = 9_500
+    private const val HEAVY_READ_TIMEOUT_MS = 8_000
     // Track recent latency per model so the fastest healthy model always leads
     private val modelAvgLatencyMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
@@ -108,10 +108,21 @@ object ProAiProviderRouter {
                 }
 
                 val t0 = System.currentTimeMillis()
-                val rawRes = if (slot.provider.lowercase() == GeminiApiKeySlot.PROVIDER_GEMINI) {
+                var rawRes = if (slot.provider.lowercase() == GeminiApiKeySlot.PROVIDER_GEMINI) {
                     callGeminiSingle(slot.apiKey, model, systemInstruction, userPrompt, screenshotBase64, geminiHistory, temperature, maxOutputTokens)
                 } else {
                     callOpenAiCompatSingle(slot, model, systemInstruction, userPrompt, screenshotBase64, temperature, maxOutputTokens)
+                }
+                // Automatic text-only retry if model rejects image input (e.g. deepseek-chat on OpenRouter HTTP 404)
+                val lowerFirst = rawRes.error.lowercase()
+                if (!rawRes.ok && !screenshotBase64.isNullOrBlank() &&
+                    slot.provider.lowercase() != GeminiApiKeySlot.PROVIDER_GEMINI &&
+                    (lowerFirst.contains("image input") || lowerFirst.contains("does not support image") ||
+                        lowerFirst.contains("vision") || lowerFirst.contains("multimodal") ||
+                        lowerFirst.contains("no endpoints found that support image"))
+                ) {
+                    attempts.add(AiAttemptTrace(slot.provider, slot.label, model, "RETRY_TEXT_ONLY", rawRes.code, System.currentTimeMillis() - t0, "No image support"))
+                    rawRes = callOpenAiCompatSingle(slot, model, systemInstruction, userPrompt, null, temperature, maxOutputTokens)
                 }
                 val elapsed = System.currentTimeMillis() - t0
 

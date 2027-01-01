@@ -1,8 +1,8 @@
 {
   "forceUpdate": false,
-  "minRequiredVersionCode": 10022,
-  "latestVersionName": "1.9.9",
-  "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.9-release.apk",
+  "minRequiredVersionCode": 10023,
+  "latestVersionName": "1.9.10",
+  "apkDownloadUrl": "https://github.com/sdxdxa56-design/jdjsjsh/releases/latest/download/NasaqDeck-v1.9.10-release.apk",
   "apkpureStoreUrl": "https://apkpure.com/ar/p/app.nasaqdeck.android",
-  "releaseNotes": "إصدار v1.9.9 (10022): نسخ احتياطي واستعادة مشفّرة (AES-256-GCM) إلى Google Drive تشمل المفاتيح والخزنة والإعدادات والمذكرات، مدير حسابات Google متعددة داخل التطبيق، مدير تنزيلات شامل للمتصفح مع جسر فوري لتحليل الأكواد، معالج إعداد مفاتيح الذكاء الاصطناعي، إيقاف حلقة التذبذب A↔B وتثبيت قاعدة قراءة النص الفعلي بدلاً من العنوان القديم، وتصدير ملف Pro-only منفصل."
+  "releaseNotes": "إصدار v1.9.10 (10023): منتقي حسابات Google متعدد داخل المزامنة، التقاط مفاتيح API الكاملة تلقائياً عند النسخ ورفض المقنّعة ودعم >100 مفتاح وحسابات متعددة لنفس المنصة، تحديث نماذج OpenRouter وتبديل نصي تلقائي عند رفض الصور، إصلاح شريط عنوان المتصفح وتنبيه Cloudflare، منتقي ZIP بالبصمة الثنائية PK وتصفية المجلدات، ترقية مشغّل الفيديو (استئناف + سطح المكتب) وقارئ PDF الذكي العربي والمذكرة الصوتية (VAD + ذاكرة الجيب + SRT + متحدثين)، وتحسين مفتش الإنسانية ومضاد حلقات التمرير."
 }

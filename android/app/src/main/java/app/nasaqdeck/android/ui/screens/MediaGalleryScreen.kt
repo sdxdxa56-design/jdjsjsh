@@ -127,6 +127,7 @@ fun MediaGalleryScreen(initialVideoUri: String? = null, initialPositionMs: Long 
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var controlsLocked by remember { mutableStateOf(false) }
     var landscapeLocked by remember { mutableStateOf(true) }
+    var desktopWideMode by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var isMuted by remember { mutableStateOf(false) }
     var nightModeEnabled by remember { mutableStateOf(false) }
@@ -315,12 +316,33 @@ fun MediaGalleryScreen(initialVideoUri: String? = null, initialPositionMs: Long 
         }
     }
 
+    // Periodically save per-video playback position for reliable resume from last point
+    val videoPosPrefs = remember { context.getSharedPreferences("nasaq_video_resume_v1", Context.MODE_PRIVATE) }
+    LaunchedEffect(selectedVideoUri) {
+        val uri = selectedVideoUri ?: return@LaunchedEffect
+        val key = "pos_" + uri.toString().hashCode()
+        while (true) {
+            delay(3500L)
+            val pos = exoPlayer.currentPosition
+            val dur = exoPlayer.duration
+            if (pos > 2000L && (dur <= 0L || pos < dur - 3000L)) {
+                videoPosPrefs.edit().putLong(key, pos).apply()
+            } else if (dur > 0L && pos >= dur - 3000L) {
+                videoPosPrefs.edit().remove(key).apply()
+            }
+        }
+    }
+
     LaunchedEffect(selectedVideoUri, externalSubtitleUri) {
         selectedVideoUri?.let { uri ->
             runCatching {
-                val resumePos = if (externalSubtitleUri != null) exoPlayer.currentPosition.coerceAtLeast(0L)
-                else if (initialPositionMs > 0L && uri.toString() == initialVideoUri) initialPositionMs
-                else 0L
+                val savedPos = videoPosPrefs.getLong("pos_" + uri.toString().hashCode(), 0L)
+                val resumePos = when {
+                    externalSubtitleUri != null -> exoPlayer.currentPosition.coerceAtLeast(0L)
+                    initialPositionMs > 0L && uri.toString() == initialVideoUri -> initialPositionMs
+                    savedPos > 2000L -> savedPos
+                    else -> 0L
+                }
 
                 val builder = MediaItem.Builder().setUri(uri)
                 externalSubtitleUri?.let { subUri ->
@@ -334,7 +356,12 @@ fun MediaGalleryScreen(initialVideoUri: String? = null, initialPositionMs: Long 
                 }
                 exoPlayer.setMediaItem(builder.build())
                 exoPlayer.prepare()
-                if (resumePos > 0L) exoPlayer.seekTo(resumePos)
+                if (resumePos > 0L) {
+                    exoPlayer.seekTo(resumePos)
+                    val m = (resumePos / 60000L).toInt()
+                    val s = ((resumePos / 1000L) % 60L).toInt()
+                    seekToastText = "تم الاستئناف من %02d:%02d".format(m, s)
+                }
                 exoPlayer.setPlaybackSpeed(playbackSpeed)
                 exoPlayer.volume = if (isMuted) 0f else 1f
                 exoPlayer.playWhenReady = true
@@ -930,6 +957,32 @@ fun MediaGalleryScreen(initialVideoUri: String? = null, initialPositionMs: Long 
                                         modifier = Modifier.height(32.dp)
                                     ) {
                                         Text(resizeModeLabel(resizeMode), fontSize = 11.sp)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            desktopWideMode = !desktopWideMode
+                                            if (desktopWideMode) {
+                                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                                landscapeLocked = true
+                                                isFullscreen = true
+                                                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                                seekToastText = "وضع سطح المكتب (سينمائي عريض) ✓"
+                                            } else {
+                                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                                seekToastText = "تم الرجوع للوضع العادي"
+                                            }
+                                        },
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = if (desktopWideMode) NasaqGold else Color(0xBB090F1A),
+                                            contentColor = if (desktopWideMode) Color(0xFF041311) else Color.White
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 3.dp),
+                                        modifier = Modifier.height(32.dp)
+                                    ) {
+                                        Icon(Icons.Default.DesktopWindows, null, Modifier.size(14.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("سطح المكتب", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                                     }
                                     FilledTonalButton(
                                         onClick = { isFullscreen = true },

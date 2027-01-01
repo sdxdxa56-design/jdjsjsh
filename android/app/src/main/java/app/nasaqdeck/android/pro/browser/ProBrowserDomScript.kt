@@ -47,14 +47,45 @@ object ProBrowserDomScript {
                 return origErr.apply(console, arguments);
             };
 
+            function isMaskedTok(val) {
+                if (!val) return true;
+                var s = String(val);
+                return s.length < 18 || s.indexOf('...') !== -1 || s.indexOf('\u2026') !== -1 || s.indexOf('***') !== -1 || s.indexOf('\u2022\u2022\u2022') !== -1;
+            }
+
             function extractToken(text) {
                 try {
                     if (!text) return '';
-                    var tokRegex = /(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{24,}|AIza[0-9A-Za-z_-]{30,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-or-v1-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|AQ\.[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|xai-[A-Za-z0-9_-]{20,}|rnd_[A-Za-z0-9_-]{16,}|sbp_[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{24,}|vercel_[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b\d{8,11}:[A-Za-z0-9_-]{35}\b)/;
+                    var tokRegex = /(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{24,}|AIza[0-9A-Za-z_-]{30,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-or-v1-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{24,}|AQ\.[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{20,}|xai-[A-Za-z0-9_-]{20,}|rnd_[A-Za-z0-9_-]{16,}|sbp_[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{24,}|vercel_[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b\d{8,11}:[A-Za-z0-9_-]{35}\b)/;
                     var m = String(text).match(tokRegex);
-                    return m ? m[0] : '';
+                    if (!m) return '';
+                    return isMaskedTok(m[0]) ? '' : m[0];
                 } catch (_) { return ''; }
             }
+
+            function emitCopiedKey(rawText) {
+                try {
+                    var tok = extractToken(rawText);
+                    if (!tok) return;
+                    if (window.NasaqVaultBridge && window.NasaqVaultBridge.onCopiedKey) {
+                        window.NasaqVaultBridge.onCopiedKey(tok, location.hostname || '', location.href || '');
+                    } else {
+                        sendSecretPayload('', '', '', tok);
+                    }
+                } catch (_) {}
+            }
+
+            // Hook navigator.clipboard.writeText so "Copy API key" buttons capture the FULL unmasked key immediately
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText && !navigator.clipboard.__nasaqHooked) {
+                    var origWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+                    navigator.clipboard.writeText = function(text) {
+                        emitCopiedKey(text);
+                        return origWriteText(text);
+                    };
+                    navigator.clipboard.__nasaqHooked = true;
+                }
+            } catch (_) {}
 
             function sendSecretPayload(email, username, password, token) {
                 try {
@@ -131,12 +162,9 @@ object ProBrowserDomScript {
 
             document.addEventListener('copy', function() {
                 try {
-                    if (!window.NasaqVaultBridge || !window.NasaqVaultBridge.onFormSecret) return;
+                    if (!window.NasaqVaultBridge) return;
                     var sel = (window.getSelection ? String(window.getSelection() || '') : '').trim();
-                    var tok = extractToken(sel);
-                    if (tok) {
-                        sendSecretPayload('', '', '', tok);
-                    }
+                    emitCopiedKey(sel);
                 } catch (_) {}
             }, true);
 

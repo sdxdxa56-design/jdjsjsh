@@ -851,13 +851,18 @@ object AccessibilityScreenAgent {
 
         delay(220L)
         val hashAfter = quickScreenHash(context)
+        val normWanted = text.replace(Regex("\\s+"), " ").trim()
+        val normAfter = afterValue.replace(Regex("\\s+"), " ").trim()
+        val effectiveVerified = verified ||
+            (normAfter.isNotEmpty() && normAfter == normWanted) ||
+            (normAfter.length >= 40 && normWanted.startsWith(normAfter.take(40)))
         val reason = when {
             !filled -> "FILL_ACTION_FAILED"
-            !verified && !isSecret && afterValue != text -> "VALUE_MISMATCH"
+            !effectiveVerified && !isSecret && afterValue != text -> "VALUE_MISMATCH"
             else -> "OK"
         }
         return ActionExecResult(
-            ok = filled && (verified || isSecret || submitAfter),
+            ok = filled && (effectiveVerified || isSecret || submitAfter),
             method = methodUsed,
             reasonCode = reason,
             details = if (reason == "VALUE_MISMATCH") "Wanted len=${text.length}, got len=${afterValue.length}" else if (submitAfter) "Filled + IME_ENTER" else "Verified=$verified",

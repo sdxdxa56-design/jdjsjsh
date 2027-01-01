@@ -199,6 +199,12 @@ jobs:
           if [ -f exports/NasaqDeck-Pro-Code-Full.txt ]; then
             cp exports/NasaqDeck-Pro-Code-Full.txt dist-apk/exports/NasaqDeck-Pro-Code-Full.txt
           fi
+          if [ -f exports/NasaqDeck-Pro-Part1-Core.txt ]; then
+            cp exports/NasaqDeck-Pro-Part1-Core.txt dist-apk/exports/NasaqDeck-Pro-Part1-Core.txt
+          fi
+          if [ -f exports/NasaqDeck-Pro-Part2-UI.txt ]; then
+            cp exports/NasaqDeck-Pro-Part2-UI.txt dist-apk/exports/NasaqDeck-Pro-Part2-UI.txt
+          fi
           if [ -f exports/EXPORT-INFO.txt ]; then
             cp exports/EXPORT-INFO.txt dist-apk/exports/EXPORT-INFO.txt
           fi

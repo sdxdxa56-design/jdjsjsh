@@ -1479,20 +1479,32 @@ class FloatingAiAssistantService : Service() {
         var nextInstruction = goalText
         var finalStatus = "MAX_STEPS"
         var lastHadFailure = false
+        var lastActionWasCleanScroll = false
+        var lastScrollDir = ""
+        var scrollFlipCount = 0
+        var unchangedScrollCount = 0
+        var lastActionSig = ""
+        var unchangedSameActionCount = 0
+        var lastStepScreenHash = ""
 
         while (step <= maxSteps && isExecutingActions) {
             renderLiveExecutionPill("⚡ خطوة $step/$maxSteps: فحص الصفحة التالية...")
-            delay(850L)
+            delay(if (lastActionWasCleanScroll) 450L else 850L)
 
+            val wantShot = ProAiStorage.isIncludeScreenshot(applicationContext) && !lastActionWasCleanScroll
             rootFrame?.visibility = View.GONE
-            delay(200L)
+            delay(if (wantShot) 200L else 90L)
             val capture = AccessibilityScreenAgent.captureScreen(
                 applicationContext,
-                includeScreenshot = ProAiStorage.isIncludeScreenshot(applicationContext)
+                includeScreenshot = wantShot
             )
             lastScreenCapture = capture
+            lastStepScreenHash = capture.screenHash
             rootFrame?.visibility = View.VISIBLE
-            renderLiveExecutionPill("⚡ خطوة $step/$maxSteps: تحليل Gemini...")
+            renderLiveExecutionPill(
+                if (wantShot) "⚡ خطوة $step/$maxSteps: تحليل Gemini..."
+                else "⚡ خطوة $step/$maxSteps: تحليل DOM سريع..."
+            )
 
             val sessionNow = currentSession ?: ProAiStorage.getOrCreateActiveSession(applicationContext)
             val apiKey = ProAiStorage.getApiKey(applicationContext)
@@ -1582,6 +1594,33 @@ class FloatingAiAssistantService : Service() {
                 runId = runId
             )
             lastHadFailure = hadFailure
+            val postStepHash = AccessibilityScreenAgent.quickScreenHash(applicationContext)
+            val stepChangedScreen = postStepHash != lastStepScreenHash
+            val isPureScroll = response.actions.all { it.type.equals("scroll", ignoreCase = true) }
+            lastActionWasCleanScroll = isPureScroll && !hadFailure && stepChangedScreen
+
+            if (isPureScroll && response.actions.isNotEmpty()) {
+                val curDir = response.actions.last().direction.orEmpty().lowercase().ifBlank { "down" }
+                if (lastScrollDir.isNotBlank() && lastScrollDir != curDir) {
+                    scrollFlipCount++
+                }
+                lastScrollDir = curDir
+                unchangedScrollCount = if (!stepChangedScreen) unchangedScrollCount + 1 else 0
+            } else {
+                scrollFlipCount = 0
+                unchangedScrollCount = 0
+                lastScrollDir = ""
+            }
+
+            val curSig = response.actions.joinToString("|") {
+                "${it.type.lowercase()}:${it.nodeId ?: -1}:${it.direction.orEmpty()}:${it.url.orEmpty().take(40)}:${it.text.orEmpty().take(24)}"
+            }
+            if (curSig == lastActionSig && !stepChangedScreen) {
+                unchangedSameActionCount++
+            } else {
+                unchangedSameActionCount = 0
+            }
+            lastActionSig = curSig
 
             val stepMsg = ProAiMessage(
                 role = "assistant",
@@ -1594,6 +1633,22 @@ class FloatingAiAssistantService : Service() {
                 sessionId,
                 stepMsg
             )
+
+            if (scrollFlipCount >= 3 || unchangedScrollCount >= 2 || unchangedSameActionCount >= 2) {
+                val reason = when {
+                    scrollFlipCount >= 3 -> "توقف تلقائي لمنع حلقة التمرير ذهاباً وإياباً ($scrollFlipCount مرات)."
+                    unchangedScrollCount >= 2 -> "توقف تلقائي لأن التمرير وصل نهاية الصفحة أو لم يتغيّر المحتوى ($unchangedScrollCount مرات)."
+                    else -> "توقف تلقائي لأن نفس الإجراء تكرر دون تغيير في الشاشة ($unchangedSameActionCount مرات)."
+                }
+                ProAiTraceRecorder.recordNotice(applicationContext, runId, step, "CIRCUIT_BREAKER", reason)
+                currentSession = ProAiStorage.appendMessageToSession(
+                    applicationContext,
+                    sessionId,
+                    ProAiMessage(role = "assistant", text = "⏹ $reason\nيمكنك توجيه خطوة محددة أو الضغط «متابعة» بعد تعديل الصفحة.")
+                )
+                finalStatus = "STOPPED_LOOP_GUARD"
+                break
+            }
 
             if (!response.wantsContinueAfter && !hadFailure) {
                 // Capture final resulting state
@@ -1608,7 +1663,10 @@ class FloatingAiAssistantService : Service() {
             }
 
             val loopWarn = ProAiTraceRecorder.getRepeatLoopWarning()?.let { "\n[$it]" }.orEmpty()
-            nextInstruction = "واصل تنفيذ الهدف الأصلي:\n$activeGoalText\n[نتيجة الخطوة $step: $stepLog]$loopWarn"
+            val extraHint = if (!stepChangedScreen) {
+                "\n[تنبيه: الشاشة لم تتغير بعد الخطوة السابقة — لا تكرر نفس الإجراء أو التمرير! جرّب scroll_to_text أو عنصراً آخر أو أوقف المهمة واسأل المستخدم.]"
+            } else ""
+            nextInstruction = "واصل تنفيذ الهدف الأصلي:\n$activeGoalText\n[نتيجة الخطوة $step: $stepLog]$loopWarn$extraHint"
             step++
         }
         return finalStatus

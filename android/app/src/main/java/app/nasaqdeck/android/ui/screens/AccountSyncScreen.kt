@@ -26,11 +26,18 @@ import androidx.compose.ui.unit.sp
 import app.nasaqdeck.android.cloud.CloudSyncManager
 import app.nasaqdeck.android.ui.theme.*
 import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private val cloudRestoreAppScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 @Composable
 fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
@@ -71,16 +78,43 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
                 }
             }
         }
-        // Automatically attempt restore once after reinstall when Google account is connected
+        // Automatically attempt restore once after reinstall on a detached scope (prevents LeftCompositionCancellationException)
         val signedEmail = googleAcc?.email.orEmpty()
         if (signedEmail.isNotBlank() && !CloudSyncManager.hasAutoRestoredFor(context, signedEmail)) {
-            val autoRes = CloudSyncManager.restoreFromGoogleDrive(context, backupPassphrase)
-            if (autoRes.ok || autoRes.needsPassphrase) {
-                statusText = autoRes.message
-                lastSyncMs = CloudSyncManager.getLastSyncTimestamp(context)
-                linkedAccounts = CloudSyncManager.loadLinkedGoogleAccounts(context)
+            val appCtx = context.applicationContext
+            val passCopy = backupPassphrase
+            cloudRestoreAppScope.launch {
+                val autoRes = CloudSyncManager.restoreFromGoogleDrive(appCtx, passCopy)
+                if (autoRes.ok || autoRes.needsPassphrase) {
+                    withContext(Dispatchers.Main) {
+                        statusText = autoRes.message
+                        lastSyncMs = CloudSyncManager.getLastSyncTimestamp(appCtx)
+                        linkedAccounts = CloudSyncManager.loadLinkedGoogleAccounts(appCtx)
+                    }
+                }
             }
         }
+    }
+
+    val addLinkedGoogleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val task = GoogleSignIn.getSignedInAccountFromIntent(res.data)
+        runCatching { task.getResult(ApiException::class.java) }
+            .onSuccess { acc ->
+                val em = acc.email.orEmpty()
+                if (em.isNotBlank()) {
+                    val label = acc.displayName?.takeIf { it.isNotBlank() } ?: em.substringBefore('@')
+                    linkedAccounts = CloudSyncManager.addOrUpdateLinkedGoogleAccount(context, em, label)
+                    statusText = "تمت إضافة حساب Google: $em ($label) ✓"
+                } else {
+                    statusText = "لم يُعد Google بريداً إلكترونياً — جرّب الإضافة اليدوية."
+                }
+            }
+            .onFailure { err ->
+                val apiCode = (err as? ApiException)?.statusCode
+                statusText = "تعذر اختيار حساب Google (رمز ${apiCode ?: "?"}) — يمكنك إدخاله يدوياً أدناه."
+            }
     }
 
     val driveConsentLauncher = rememberLauncherForActivityResult(
@@ -347,11 +381,30 @@ fun AccountSyncScreen(onBack: (() -> Unit)? = null) {
                         color = NasaqMuted,
                         lineHeight = 16.sp
                     )
+                    Button(
+                        onClick = {
+                            val opts = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                                .requestEmail()
+                                .build()
+                            val client = GoogleSignIn.getClient(context, opts)
+                            // Sign out chooser-only client so Android always displays the account picker for adding another email
+                            client.signOut().addOnCompleteListener {
+                                runCatching { addLinkedGoogleLauncher.launch(client.signInIntent) }
+                                    .onFailure { statusText = "تعذر فتح منتقي حسابات Google: ${it.localizedMessage}" }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0EA5E9), contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.PersonAdd, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("إضافة بريد عبر زر تسجيل دخول Google", fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = newLinkedEmail,
                             onValueChange = { newLinkedEmail = it },
-                            placeholder = { Text("name@gmail.com", fontSize = 11.5.sp) },
+                            placeholder = { Text("أو اكتب name@gmail.com يدوياً", fontSize = 11.sp) },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )

@@ -82,13 +82,13 @@ data class GeminiApiKeySlot(
             PROVIDER_DEEPSEEK -> listOf("deepseek-chat", "deepseek-reasoner")
             PROVIDER_GROQ -> listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant")
             PROVIDER_OPENROUTER -> listOf(
-                "google/gemini-2.5-flash",
-                "deepseek/deepseek-chat",
                 "openai/gpt-4o-mini",
-                "meta-llama/llama-3.3-70b-instruct:free"
+                "google/gemini-2.0-flash-001",
+                "deepseek/deepseek-chat-v3-0324",
+                "meta-llama/llama-3.3-70b-instruct"
             )
             PROVIDER_CUSTOM -> emptyList()
-            else -> listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-neon")
+            else -> listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-2.5-flash-lite", "gemini-4-neon")
         }
 
         fun detectProviderFromKey(rawKey: String): String {
@@ -294,7 +294,8 @@ object ProSecretsVault {
         val cleanEmail = email.trim()
         val cleanUser = username.trim()
         val cleanPass = password.takeIf { it.isNotBlank() && !isMaskedDotsOnly(it) }.orEmpty()
-        val cleanToken = apiTokenOrKey.trim()
+        val rawTok = apiTokenOrKey.trim()
+        val cleanToken = rawTok.takeIf { it.isNotBlank() && !isMaskedApiKey(it) }.orEmpty()
 
         if (cleanEmail.isBlank() && cleanUser.isBlank() && cleanPass.isBlank() && cleanToken.isBlank()) {
             return null
@@ -590,6 +591,56 @@ object ProSecretsVault {
         }
         saveGeminiKeys(context, slots, target.id)
         return target
+    }
+
+    /** Returns true if the string looks like a truncated/masked API key (e.g. sk-...xxxx or AIza***123). */
+    fun isMaskedApiKey(raw: String): Boolean {
+        val k = raw.trim()
+        if (k.length < 18) return true
+        return k.contains("...") || k.contains("…") || k.contains("***") || k.contains("•••") ||
+            k.contains("xxx", ignoreCase = true) || k.contains("redacted", ignoreCase = true)
+    }
+
+    /** Returns true only for known AI provider full API keys (supports unlimited distinct accounts per site). */
+    fun looksLikeFullAiApiKey(raw: String): Boolean {
+        val k = raw.trim()
+        if (isMaskedApiKey(k)) return false
+        return k.startsWith("AIza") || k.startsWith("AQ.") ||
+            k.startsWith("gsk_") || k.startsWith("sk-or-") ||
+            k.startsWith("sk-proj-") || (k.startsWith("sk-") && k.length >= 28) ||
+            k.startsWith("xai-")
+    }
+
+    /**
+     * Adds a captured FULL AI API key as its own distinct slot (never overwriting previous keys
+     * from the same platform — e.g. 4 OpenAI accounts => 4 separate slots).
+     * Returns the newly added slot, or null if skipped (masked/non-AI/exact duplicate).
+     */
+    @Synchronized
+    fun addCapturedApiKeyIfFull(context: Context, rawKey: String, hostHint: String = ""): GeminiApiKeySlot? {
+        val clean = rawKey.trim()
+        if (!looksLikeFullAiApiKey(clean)) return null
+        val slots = loadGeminiKeys(context).toMutableList()
+        // Only deduplicate by EXACT full key string — multiple keys on the same domain are kept separately!
+        if (slots.any { it.apiKey == clean }) return null
+        val provider = when {
+            hostHint.contains("deepseek", ignoreCase = true) && clean.startsWith("sk-") -> GeminiApiKeySlot.PROVIDER_DEEPSEEK
+            hostHint.contains("openrouter", ignoreCase = true) -> GeminiApiKeySlot.PROVIDER_OPENROUTER
+            hostHint.contains("groq", ignoreCase = true) -> GeminiApiKeySlot.PROVIDER_GROQ
+            hostHint.contains("openai", ignoreCase = true) -> GeminiApiKeySlot.PROVIDER_OPENAI
+            hostHint.contains("google", ignoreCase = true) || hostHint.contains("aistudio", ignoreCase = true) -> GeminiApiKeySlot.PROVIDER_GEMINI
+            else -> GeminiApiKeySlot.detectProviderFromKey(clean)
+        }
+        val sameProviderCount = slots.count { it.provider == provider }
+        val pName = GeminiApiKeySlot.providerDisplayName(provider)
+        val created = GeminiApiKeySlot(
+            label = "$pName #${sameProviderCount + 1}",
+            apiKey = clean,
+            provider = provider
+        )
+        slots.add(0, created)
+        saveGeminiKeys(context, slots, created.id)
+        return created
     }
 
     @Synchronized

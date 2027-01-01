@@ -44,6 +44,8 @@ import androidx.compose.ui.unit.sp
 import app.nasaqdeck.android.data.NasaqStorage
 import app.nasaqdeck.android.data.ResumeCheckpoint
 import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+import app.nasaqdeck.android.pro.ProAiProviderRouter
+import app.nasaqdeck.android.pro.ProAiStorage
 import app.nasaqdeck.android.ui.theme.*
 import com.googlecode.tesseract.android.TessBaseAPI
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -219,6 +221,10 @@ fun PdfVoiceReaderScreen(initialPdfUri: String? = null, initialPage: Int = 0) {
     var selectedVoiceName by remember { mutableStateOf<String?>(null) }
     var activeChunkText by remember { mutableStateOf<String?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var smartBusy by remember { mutableStateOf(false) }
+    var smartTitle by remember { mutableStateOf("") }
+    var smartOutput by remember { mutableStateOf("") }
+    var ideaQuery by remember { mutableStateOf("") }
 
     // Warm up Tesseract OCR models in background immediately when opening the reader tab
     LaunchedEffect(Unit) {
@@ -827,6 +833,201 @@ fun PdfVoiceReaderScreen(initialPdfUri: String? = null, initialPage: Int = 0) {
                             maxLines = 7,
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                }
+            }
+
+            // Smart Arabic PDF Assistant Card
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0E1B2E)),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, NasaqTeal.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "✨ قارئ PDF الذكي العربي",
+                            color = NasaqTeal,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                        val runSmartAction: (String, String, String) -> Unit = { title, instruction, fallbackMode ->
+                            val cleanText = pageText.trim()
+                            if (cleanText.isBlank()) {
+                                smartTitle = title
+                                smartOutput = "لا يوجد نص مستخرج في هذه الصفحة بعد."
+                            } else {
+                                smartBusy = true
+                                smartTitle = title
+                                smartOutput = "جاري المعالجة..."
+                                scope.launch {
+                                    val aiRes = withContext(Dispatchers.IO) {
+                                        ProAiProviderRouter.generate(
+                                            context = context,
+                                            preferredModel = ProAiStorage.getSelectedModel(context),
+                                            systemInstruction = "أنت مساعد قراءة PDF عربي خبير. أجب بالعربية الواضحة والمنظمة وبإيجاز دقيق دون اختراع معلومات غير موجودة بالنص.",
+                                            userPrompt = "$instruction\n\n---\n${cleanText.take(6500)}",
+                                            temperature = 0.2,
+                                            maxOutputTokens = 1100
+                                        )
+                                    }
+                                    smartOutput = if (aiRes.ok && aiRes.replyText.isNotBlank()) {
+                                        aiRes.replyText
+                                    } else {
+                                        // Clean offline extractive fallback when offline or no AI key configured
+                                        val sents = cleanText.split(Regex("[.\\n؟!]+"))
+                                            .map { it.trim() }.filter { it.length > 18 }
+                                        when (fallbackMode) {
+                                            "table" -> cleanText.lines()
+                                                .filter { it.contains("\t") || it.contains("|") || Regex("\\s{2,}").containsMatchIn(it) }
+                                                .take(25).joinToString("\n").ifBlank { "لم يُعثر على بنية جدول واضحة محلياً (أضف مفتاح AI للتحليل الذكي)." }
+                                            "cards" -> sents.take(6).mapIndexed { i, s ->
+                                                "س${i + 1}: ماذا يوضح النص حول «${s.take(40)}»؟\nج: $s"
+                                            }.joinToString("\n\n").ifBlank { cleanText.take(400) }
+                                            else -> "ملخص محلي سريع (بدون إنترنت/مفتاح):\n" + sents.take(5).joinToString("\n• ", prefix = "• ")
+                                        }
+                                    }
+                                    smartBusy = false
+                                }
+                            }
+                        }
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                FilledTonalButton(
+                                    enabled = !smartBusy && pageText.isNotBlank(),
+                                    onClick = { runSmartAction("ملخص الصفحة ${currentPage + 1}", "لخّص أهم أفكار هذه الصفحة في نقاط عربية واضحة:", "summary") },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("لخّص الصفحة", fontSize = 11.sp) }
+                            }
+                            item {
+                                FilledTonalButton(
+                                    enabled = !smartBusy && pageText.isNotBlank(),
+                                    onClick = { runSmartAction("ترجمة (عربي ↔ إنجليزي)", "ترجم النص التالي بدقة طبيعية (إذا كان عربياً ترجمه للإنجليزية، وإذا كان إنجليزياً أو مختلطاً ترجمه للعربية):", "summary") },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("ترجم", fontSize = 11.sp) }
+                            }
+                            item {
+                                FilledTonalButton(
+                                    enabled = !smartBusy && pageText.isNotBlank(),
+                                    onClick = { runSmartAction("استخراج الجداول", "استخرج أي جداول أو قوائم بيانات من هذا النص ونسّقها كجدول Markdown واضح:", "table") },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("استخرج جدول", fontSize = 11.sp) }
+                            }
+                            item {
+                                FilledTonalButton(
+                                    enabled = !smartBusy && pageText.isNotBlank(),
+                                    onClick = { runSmartAction("بطاقات مراجعة", "أنشئ 4 إلى 6 بطاقات مراجعة للمذاكرة (سؤال وجواب) مستخلصة من أهم حقائق هذه الصفحة:", "cards") },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("بطاقات مراجعة", fontSize = 11.sp) }
+                            }
+                        }
+
+                        // Multi-page semantic / keyword idea search inside entire PDF
+                        if (sourceType == ReaderSourceType.PDF && sourceUri != null) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = ideaQuery,
+                                    onValueChange = { ideaQuery = it },
+                                    placeholder = { Text("ابحث عن فكرة داخل الكتاب...", fontSize = 11.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    enabled = !smartBusy && ideaQuery.isNotBlank(),
+                                    onClick = {
+                                        val q = ideaQuery.trim()
+                                        val pdfUri = sourceUri ?: return@Button
+                                        smartBusy = true
+                                        smartTitle = "بحث عن فكرة: $q"
+                                        smartOutput = "جاري فحص صفحات PDF..."
+                                        scope.launch {
+                                            val result = withContext(Dispatchers.IO) {
+                                                val terms = q.lowercase().split(Regex("\\s+")).filter { it.length >= 2 }
+                                                val hits = mutableListOf<Pair<Int, String>>()
+                                                runCatching {
+                                                    context.contentResolver.openInputStream(pdfUri)?.use { ins ->
+                                                        PDDocument.load(ins).use { doc ->
+                                                            val stripper = PDFTextStripper()
+                                                            val maxScan = doc.numberOfPages.coerceAtMost(80)
+                                                            for (p in 1..maxScan) {
+                                                                stripper.startPage = p
+                                                                stripper.endPage = p
+                                                                val txt = stripper.getText(doc).orEmpty()
+                                                                val low = txt.lowercase()
+                                                                val score = terms.count { low.contains(it) }
+                                                                if (score > 0) {
+                                                                    val matchIdx = terms.mapNotNull { low.indexOf(it).takeIf { i -> i >= 0 } }.minOrNull() ?: 0
+                                                                    val snippet = txt.substring((matchIdx - 45).coerceAtLeast(0), (matchIdx + 140).coerceAtMost(txt.length))
+                                                                        .replace('\n', ' ').trim()
+                                                                    hits.add(score to "ص$p: ...$snippet...")
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if (hits.isEmpty()) "لم يُعثر على تطابق مباشر لعبارة «$q» في أول 80 صفحة."
+                                                else hits.sortedByDescending { it.first }.take(12).joinToString("\n\n") { it.second }
+                                            }
+                                            smartOutput = result
+                                            smartBusy = false
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(Icons.Default.Search, null, Modifier.size(16.dp))
+                                }
+                            }
+                        }
+
+                        if (smartBusy) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = NasaqTeal)
+                        }
+                        if (smartOutput.isNotBlank()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF0A1220))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(smartTitle, color = NasaqGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    TextButton(
+                                        enabled = ttsReady && smartOutput.isNotBlank(),
+                                        onClick = {
+                                            speakNaturalConnected(
+                                                tts = tts,
+                                                rawText = smartOutput,
+                                                rate = speechRate,
+                                                pitch = speechPitch,
+                                                arabicVoices = arabicVoices,
+                                                preferredVoiceName = selectedVoiceName,
+                                                connectedFlow = naturalFlowMode,
+                                                onFirstParagraph = { activeChunkText = it }
+                                            )
+                                            isSpeaking = true
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Icon(Icons.Default.VolumeUp, null, Modifier.size(15.dp), tint = NasaqTeal)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("اقرأ بصوت عالٍ", fontSize = 10.5.sp, color = NasaqTeal)
+                                    }
+                                }
+                                Text(smartOutput, color = Color(0xFFE2E8F0), fontSize = 12.sp, lineHeight = 19.sp)
+                            }
+                        }
                     }
                 }
             }
