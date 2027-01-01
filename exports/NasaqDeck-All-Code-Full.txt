@@ -444,6 +444,131 @@ function buildFullSourceExportBundle(
   return { text, fileCount, byteLength, sha256 };
 }
 
+function buildChunkedProExports(
+  rootDir: string,
+  repoSlug: string,
+): { files: GitPushFileEntry[]; chunkCount: number; maxBytes: number } {
+  const MAX_BODY_BYTES = 25000; // Guarantees every chunk with header stays strictly < 27KB (< 30KB limit)
+  const baseRaw = `https://raw.githubusercontent.com/${repoSlug}/main/`;
+  const part3Files = [
+    'android/app/src/main/java/app/nasaqdeck/android/MainActivity.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/ui/screens/MediaGalleryScreen.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/ui/screens/TasksAlarmScreen.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/ui/screens/LiveScannerScreen.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/ui/screens/PdfVoiceReaderScreen.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/ui/screens/MikrotikPortalScreen.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/ui/screens/AccountSyncScreen.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/ui/screens/VoiceMemoScreen.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/ui/screens/SourceStudyScreen.kt',
+  ];
+  const part4Files = [
+    'android/app/src/main/java/app/nasaqdeck/android/NasaqApplication.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/ui/theme/Theme.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/ui/components/DeveloperAboutDialog.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/ui/components/ForceUpdateDialog.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/service/LockHelper.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/service/OverlayAndScreenshotServices.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/ui/screens/PermissionsGateScreen.kt',
+  ];
+  const part5Files = [
+    'android/app/src/main/java/app/nasaqdeck/android/pro/FloatingAiAssistantService.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/ui/screens/ProAiAssistantScreen.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/pro/browser/ProBrowserAgentService.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/pro/browser/ProBrowserManager.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/pro/ProSecretsVault.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/pro/ProContextDriftInspector.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/pro/ProUnifiedDiagnostics.kt',
+    'android/app/src/main/java/app/nasaqdeck/android/pro/ProAiStorage.kt',
+  ];
+  const covered = new Set([...part3Files, ...part4Files, ...part5Files]);
+  const part2RestFiles: string[] = [];
+  const skipDirs = new Set(['node_modules', 'dist', '.git', '.gradle', 'build', 'exports', 'public', 'tmp']);
+  const textExts = /\.(kt|java|xml|gradle|kts|properties|pro|json)$/i;
+  const walkAndroid = (absDir: string) => {
+    if (!fs.existsSync(absDir)) return;
+    for (const item of fs.readdirSync(absDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (item.isDirectory()) {
+        if (!skipDirs.has(item.name)) walkAndroid(path.join(absDir, item.name));
+      } else if (item.isFile() && textExts.test(item.name)) {
+        if (item.name === 'google-services.json') continue;
+        const rel = path.relative(rootDir, path.join(absDir, item.name)).replace(/\\/g, '/');
+        if (covered.has(rel)) continue;
+        if (rel.includes('/admin/') || rel.endsWith('/AdminControlScreen.kt') || rel.endsWith('/StandaloneModulesScreen.kt')) continue;
+        if (rel.startsWith('android/app/src/main/java/app/nasaqdeck/android/pro/')) continue;
+        part2RestFiles.push(rel);
+      }
+    }
+  };
+  walkAndroid(path.join(rootDir, 'android'));
+
+  const outFiles: GitPushFileEntry[] = [];
+  const indexLines: string[] = [
+    '# NasaqDeck PRO — Split Source Chunks (< 27KB each)',
+    '# Note: GeminiApiKeySlot is inside ProSecretsVault.kt; FloatingTimerService & ScreenshotWatcherService are inside OverlayAndScreenshotServices.kt; PermissionsGateHelper is inside PermissionsGateScreen.kt.',
+    '',
+  ];
+  let maxBytes = 0;
+
+  const groups: Array<{ dir: string; title: string; list: string[] }> = [
+    { dir: 'part3-screens', title: 'Part 3 — Screens & MainActivity', list: part3Files },
+    { dir: 'part4-infra', title: 'Part 4 — Infrastructure & Services', list: part4Files },
+    { dir: 'part5-pro', title: 'Part 5 — Pro Core (AI/Browser/Vault/Diagnostics)', list: part5Files },
+    { dir: 'part2-rest', title: 'Part 2 Rest — Other Non-Admin Android Pro Files', list: part2RestFiles },
+  ];
+
+  for (const g of groups) {
+    indexLines.push(`## ${g.title}`);
+    for (const rel of g.list) {
+      const full = path.join(rootDir, rel);
+      if (!fs.existsSync(full)) continue;
+      const raw = fs.readFileSync(full, 'utf-8');
+      const lines = raw.split('\n');
+      const chunks: Array<{ startLine: number; endLine: number; body: string }> = [];
+      let curLines: string[] = [];
+      let curBytes = 0;
+      let startLine = 1;
+      for (let i = 0; i < lines.length; i++) {
+        const ln = lines[i];
+        const lnBytes = Buffer.byteLength(ln + '\n', 'utf-8');
+        if (curLines.length > 0 && curBytes + lnBytes > MAX_BODY_BYTES) {
+          chunks.push({ startLine, endLine: i, body: curLines.join('\n') });
+          curLines = [ln];
+          curBytes = lnBytes;
+          startLine = i + 1;
+        } else {
+          curLines.push(ln);
+          curBytes += lnBytes;
+        }
+      }
+      if (curLines.length > 0) {
+        chunks.push({ startLine, endLine: lines.length, body: curLines.join('\n') });
+      }
+      const baseName =
+        g.dir === 'part2-rest'
+          ? rel
+              .replace(/^android\/app\/src\/main\/java\/app\/nasaqdeck\/android\//, '')
+              .replace(/^android\//, '')
+              .replace(/[^A-Za-z0-9._-]/g, '_')
+          : path.basename(rel).replace(/[^A-Za-z0-9._-]/g, '_');
+      for (let idx = 0; idx < chunks.length; idx++) {
+        const c = chunks[idx];
+        const suffix = chunks.length === 1 ? `${baseName}.txt` : `${baseName}_p${idx + 1}of${chunks.length}.txt`;
+        const outRel = `exports/chunks/${g.dir}/${suffix}`;
+        const content = `// Source: ${rel}\n// Chunk: ${idx + 1}/${chunks.length} | Lines: ${c.startLine}-${c.endLine} (of ${lines.length})\n\n${c.body}\n`;
+        const bLen = Buffer.byteLength(content, 'utf-8');
+        if (bLen > maxBytes) maxBytes = bLen;
+        outFiles.push({ path: outRel, content, encoding: 'utf-8' });
+        indexLines.push(`- ${suffix} (${bLen}B, L${c.startLine}-${c.endLine}): ${baseRaw}${outRel}`);
+      }
+    }
+    indexLines.push('');
+  }
+
+  const indexContent = indexLines.join('\n');
+  outFiles.push({ path: 'exports/chunks/INDEX.txt', content: indexContent, encoding: 'utf-8' });
+  return { files: outFiles, chunkCount: outFiles.length - 1, maxBytes };
+}
+
 function collectGithubPushFiles(rootDir: string): GitPushFileEntry[] {
   const pushList: GitPushFileEntry[] = collectAndroidProjectFiles(rootDir).map((f) => ({
     path: f.path,
@@ -1142,6 +1267,18 @@ print(json.dumps(out))`,
       content: exportInfo,
       encoding: 'utf-8',
     });
+
+    const chunked = buildChunkedProExports(rootDir, repoSlug);
+    const chunksRoot = path.join(rootDir, 'exports', 'chunks');
+    if (fs.existsSync(chunksRoot)) {
+      fs.rmSync(chunksRoot, { recursive: true, force: true });
+    }
+    for (const cf of chunked.files) {
+      const target = path.join(rootDir, cf.path);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, cf.content, 'utf-8');
+      files.push(cf);
+    }
 
     try {
       let targetBranch = branch?.trim() || '';
@@ -39812,4 +39949,4 @@ jobs:
         uses: actions/deploy-pages@v4
 
 
-# === END OF EXPORT (files=99, bodyBytes=2000974, sha256=8ada24eb53ce2c221833fab3bf2dd815db9dc2c842b570fed7a307a368b8bec7) ===
+# === END OF EXPORT (files=99, bodyBytes=2008261, sha256=0a2411d5d638c24146291efeb90231645ee16613d72071d270669430bdc40a88) ===

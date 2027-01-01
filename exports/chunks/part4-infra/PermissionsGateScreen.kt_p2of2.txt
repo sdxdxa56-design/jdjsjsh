@@ -1,0 +1,165 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/PermissionsGateScreen.kt
+// Chunk: 2/2 | Lines: 521-682 (of 682)
+
+                                Icon(Icons.Default.DoneAll, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "منح الكاميرا والوسائط والميكروفون والإشعارات دفعة واحدة",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                        }
+
+                        feedbackBanner?.let { msg ->
+                            Text(
+                                text = msg,
+                                color = NasaqGold,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+
+            items(cards, key = { it.id }) { card ->
+                val borderColor = if (card.granted) Color(0xFF10B981) else Color(0xFF334155)
+                val containerColor = if (card.granted) Color(0xFF08221D) else NasaqSurface
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = containerColor),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, borderColor, RoundedCornerShape(18.dp))
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(
+                                    imageVector = card.icon,
+                                    contentDescription = null,
+                                    tint = if (card.granted) Color(0xFF34D399) else NasaqGold,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = card.title,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = Color.White
+                                )
+                            }
+                            if (card.granted) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = "ممنوح",
+                                    tint = Color(0xFF34D399),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = card.description,
+                            fontSize = 12.sp,
+                            color = Color(0xFFCBD5E1),
+                            lineHeight = 17.sp
+                        )
+
+                        card.xiaoMiHint?.takeIf { !card.granted }?.let { hint ->
+                            Text(
+                                text = hint,
+                                fontSize = 11.sp,
+                                color = NasaqGold
+                            )
+                        }
+
+                        if (!card.granted) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = card.onGrant,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = NasaqTeal,
+                                        contentColor = Color(0xFF041311)
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(card.actionLabel, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                                if (card.secondaryLabel != null && card.onSecondary != null) {
+                                    OutlinedButton(onClick = card.onSecondary) {
+                                        Text(card.secondaryLabel, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Button(
+                    onClick = {
+                        refreshSnapshot()
+                        if (snapshot.allMandatoryGranted) {
+                            PermissionsGateHelper.markGateCompletedOnce(context)
+                            onAllPermissionsVerified()
+                        } else {
+                            feedbackBanner = "متبقٍ ${snapshot.totalCount - snapshot.grantedCount} صلاحية غير مفعلة — فعّلها بالأعلى ثم اضغط متابعة."
+                        }
+                    },
+                    enabled = snapshot.allMandatoryGranted,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (snapshot.allMandatoryGranted) Color(0xFF10B981) else Color(0xFF334155),
+                        contentColor = Color(0xFF021F17),
+                        disabledContainerColor = Color(0xFF1E293B),
+                        disabledContentColor = Color(0xFF64748B)
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                ) {
+                    Icon(
+                        imageVector = if (snapshot.allMandatoryGranted) Icons.Default.CheckCircle else Icons.Default.Lock,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (snapshot.allMandatoryGranted) "تم تفعيل جميع الصلاحيات — دخول إلى التطبيق ✓"
+                        else "أكمل تفعيل الصلاحيات أعلاه للمتابعة (${snapshot.grantedCount}/${snapshot.totalCount})",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+                if (!snapshot.allMandatoryGranted && !snapshot.autoLockGranted && snapshot.mediaGranted && snapshot.cameraGranted) {
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        onClick = {
+                            PermissionsGateHelper.markGateCompletedOnce(context)
+                            onAllPermissionsVerified()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "متابعة مؤقتاً إلى التطبيق (القفل التلقائي فقط غير مفعّل)",
+                            color = NasaqGold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+            }
+        }
+    }
+}
+

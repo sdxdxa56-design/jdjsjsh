@@ -1,0 +1,659 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/pro/browser/ProBrowserManager.kt
+// Chunk: 1/3 | Lines: 1-656 (of 1528)
+
+package app.nasaqdeck.android.pro.browser
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.net.http.SslError
+import android.os.Build
+import android.os.Message
+import android.util.Base64
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.SslErrorHandler
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+import app.nasaqdeck.android.pro.ProAiMessage
+import app.nasaqdeck.android.pro.ProAiStorage
+import app.nasaqdeck.android.pro.ProSecretsVault
+import app.nasaqdeck.android.pro.SecretEntry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+import kotlin.coroutines.resume
+
+data class BrowserTabInfo(
+    val id: String,
+    val title: String,
+    val url: String,
+    val progress: Int = 0,
+    val isLoading: Boolean = false,
+    val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false,
+    val desktopMode: Boolean = false,
+    val consoleErrorCount: Int = 0,
+    val lastHttpError: String? = null,
+    val isGoogleBlocked: Boolean = false,
+    val isTranslated: Boolean = false
+)
+
+data class BrowserAction(
+    val type: String, // navigate_url, open_tab, switch_tab, close_tab, click, fill, fill_secret, select_option, scroll, press_enter, go_back, reload, wait_ms, save_memory, save_secret, need_user_help, done
+    val elId: Int? = null,
+    val tabId: String? = null,
+    val url: String? = null,
+    val text: String? = null,
+    val submit: Boolean = false,
+    val direction: String? = null,
+    val ms: Long? = null,
+    val secretId: String? = null,
+    val field: String? = null,
+    val memoryKey: String? = null,
+    val secretTitle: String? = null,
+    val secretSite: String? = null,
+    val secretEmail: String? = null,
+    val secretUsername: String? = null,
+    val secretPassword: String? = null,
+    val secretToken: String? = null,
+    val label: String = ""
+)
+
+data class BrowserDomSnapshot(
+    val tabId: String,
+    val url: String,
+    val title: String,
+    val readyState: String,
+    val scrollY: Int,
+    val scrollHeight: Int,
+    val domHash: String,
+    val hasCaptcha: Boolean,
+    val hasOtp: Boolean,
+    val consoleErrors: List<String>,
+    val httpError: String?,
+    val elementCount: Int,
+    val formattedForAi: String,
+    val screenshotBase64: String? = null,
+    val scanDurationMs: Long = 0L,
+    val atTop: Boolean = false,
+    val atBottom: Boolean = false
+)
+
+data class BrowserActionExecResult(
+    val ok: Boolean,
+    val reasonCode: String,
+    val method: String,
+    val beforeValue: String = "",
+    val afterValue: String = "",
+    val domHashBefore: String = "",
+    val domHashAfter: String = "",
+    val durationMs: Long = 0L,
+    val details: String = "",
+    val isSecret: Boolean = false
+)
+
+data class BrowserChatEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val role: String, // user, assistant, system
+    val text: String,
+    val stepIndex: Int? = null,
+    val executionLog: String? = null,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+enum class BrowserAgentRunStatus {
+    IDLE,
+    RUNNING,
+    PAUSED_USER_HELP,
+    COMPLETED,
+    FAILED,
+    CANCELLED
+}
+
+data class BrowserAgentUiState(
+    val status: BrowserAgentRunStatus = BrowserAgentRunStatus.IDLE,
+    val statusMessage: String = "جاهز — اكتب أمرك ليبدأ المتصفح الذكي بالتنفيذ",
+    val goal: String = "",
+    val currentStep: Int = 0,
+    val maxSteps: Int = 100,
+    val pauseReason: String? = null
+)
+
+/**
+ * Persistent Multi-Tab WebView Engine held in application scope so AI browser tasks
+ * keep executing smoothly inside ProBrowserAgentService even when the app UI is closed
+ * or minimized, and seamlessly re-attach when the user reopens the app.
+ */
+object ProBrowserManager {
+    private const val PREF_BROWSER = "nasaq_pro_browser_prefs_v1"
+    private const val KEY_DEFAULT_IDENTITY_ID = "default_identity_secret_id"
+    private const val KEY_SAVED_TAB_URLS = "saved_tab_urls_json"
+    private const val DESKTOP_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+    private const val MOBILE_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
+
+    fun isGoogleSignInRejectedUrl(url: String?): Boolean {
+        val lower = url.orEmpty().lowercase()
+        return lower.contains("accounts.google.com/v3/signin/rejected") ||
+            lower.contains("accounts.google.com/signin/rejected") ||
+            lower.contains("/signin/rejected") ||
+            lower.contains("accounts.google.com/gsi/transform") ||
+            lower.contains("accounts.google.com/gsi/")
+    }
+
+    fun openInExternalChrome(context: Context, url: String) {
+        val target = normalizeUrlOrSearch(url)
+        val uri = android.net.Uri.parse(target)
+        val chromeIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri).apply {
+            setPackage("com.android.chrome")
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launched = runCatching {
+            context.startActivity(chromeIntent)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            runCatching {
+                context.startActivity(
+                    android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
+
+    private class ManagedTab(
+        val id: String,
+        val webView: WebView,
+        var info: BrowserTabInfo,
+        val consoleErrors: MutableList<String> = mutableListOf()
+    )
+
+    private val tabsMap = LinkedHashMap<String, ManagedTab>()
+
+    private val _tabsFlow = MutableStateFlow<List<BrowserTabInfo>>(emptyList())
+    val tabsFlow: StateFlow<List<BrowserTabInfo>> = _tabsFlow.asStateFlow()
+
+    private val _activeTabIdFlow = MutableStateFlow("")
+    val activeTabIdFlow: StateFlow<String> = _activeTabIdFlow.asStateFlow()
+
+    private val _agentStateFlow = MutableStateFlow(BrowserAgentUiState())
+    val agentStateFlow: StateFlow<BrowserAgentUiState> = _agentStateFlow.asStateFlow()
+
+    private val _chatFlow = MutableStateFlow<List<BrowserChatEntry>>(emptyList())
+    val chatFlow: StateFlow<List<BrowserChatEntry>> = _chatFlow.asStateFlow()
+
+    private val _memoryFlow = MutableStateFlow<Map<String, String>>(emptyMap())
+    val memoryFlow: StateFlow<Map<String, String>> = _memoryFlow.asStateFlow()
+
+    @Volatile
+    private var appContext: Context? = null
+
+    fun ensureInitialized(context: Context) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        ProBrowserDownloads.ensureLoaded(ctx)
+        reloadFromSharedSession(ctx)
+        if (tabsMap.isEmpty()) {
+            val savedUrls = loadSavedTabUrls(ctx)
+            if (savedUrls.isNotEmpty()) {
+                savedUrls.take(6).forEachIndexed { idx, url ->
+                    createTab(ctx, url, switchTo = idx == 0)
+                }
+            } else {
+                createTab(ctx, "https://www.google.com", switchTo = true)
+            }
+        }
+    }
+
+    fun reloadFromSharedSession(context: Context) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        val session = ProAiStorage.getOrCreateActiveSession(ctx)
+        _chatFlow.value = session.messages.takeLast(80).map { m ->
+            BrowserChatEntry(
+                id = m.id,
+                role = m.role,
+                text = m.text,
+                executionLog = m.executionLog,
+                timestamp = m.timestamp
+            )
+        }
+        _memoryFlow.value = LinkedHashMap(session.workingMemory)
+    }
+
+    fun startNewSharedConversation(context: Context) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        ProAiStorage.createNewSession(ctx)
+        _chatFlow.value = emptyList()
+        _memoryFlow.value = emptyMap()
+    }
+
+    fun restoreTabsFromBackup(context: Context, urls: List<String>) {
+        val clean = urls.map { it.trim() }.filter { it.startsWith("http://") || it.startsWith("https://") }.take(6)
+        if (clean.isEmpty()) return
+        val ctx = context.applicationContext
+        saveTabUrlsSnapshot(ctx, clean)
+        CoroutineScope(Dispatchers.Main).launch {
+            tabsMap.values.forEach { tab ->
+                runCatching {
+                    (tab.webView.parent as? ViewGroup)?.removeView(tab.webView)
+                    tab.webView.stopLoading()
+                    tab.webView.destroy()
+                }
+            }
+            tabsMap.clear()
+            _activeTabIdFlow.value = ""
+            clean.forEachIndexed { idx, url ->
+                createTab(ctx, url, switchTo = idx == 0)
+            }
+        }
+    }
+
+    fun saveTabUrlsSnapshot(context: Context, explicitUrls: List<String>? = null) {
+        val urls = explicitUrls ?: tabsMap.values
+            .map { it.info.url.trim() }
+            .filter { it.isNotBlank() && it != "about:blank" }
+            .take(8)
+        runCatching {
+            val arr = JSONArray()
+            urls.forEach { arr.put(it) }
+            context.applicationContext
+                .getSharedPreferences(PREF_BROWSER, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_TAB_URLS, arr.toString())
+                .apply()
+        }
+    }
+
+    private fun loadSavedTabUrls(context: Context): List<String> {
+        val raw = context.applicationContext
+            .getSharedPreferences(PREF_BROWSER, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_TAB_URLS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length())
+                .map { arr.optString(it, "").trim() }
+                .filter { it.startsWith("http://") || it.startsWith("https://") }
+        }.getOrDefault(emptyList())
+    }
+
+    // ---------- Default Identity (Gmail + Password for Account Creation across all sites) ----------
+
+    fun getDefaultIdentityId(context: Context): String? =
+        context.getSharedPreferences(PREF_BROWSER, Context.MODE_PRIVATE)
+            .getString(KEY_DEFAULT_IDENTITY_ID, null)
+            ?.takeIf { it.isNotBlank() }
+
+    fun setDefaultIdentityId(context: Context, secretId: String?) {
+        val ed = context.getSharedPreferences(PREF_BROWSER, Context.MODE_PRIVATE).edit()
+        if (secretId.isNullOrBlank()) ed.remove(KEY_DEFAULT_IDENTITY_ID)
+        else ed.putString(KEY_DEFAULT_IDENTITY_ID, secretId)
+        ed.apply()
+    }
+
+    fun getDefaultIdentity(context: Context): SecretEntry? {
+        val secrets = ProSecretsVault.loadSecrets(context)
+        val pinnedId = getDefaultIdentityId(context)
+        return secrets.firstOrNull { it.id == pinnedId }
+            ?: secrets.firstOrNull {
+                it.category == SecretEntry.CATEGORY_ACCOUNT &&
+                    (it.email.contains("@gmail", true) || it.email.contains("@")) &&
+                    it.password.isNotBlank()
+            }
+    }
+
+    fun formatVaultAndIdentityForBrowserAi(context: Context, currentUrl: String): String {
+        val defId = getDefaultIdentity(context)
+        val vaultText = ProSecretsVault.formatVaultSummaryForAi(context, currentUrl)
+        return buildString {
+            if (defId != null) {
+                appendLine("★ الهوية الافتراضية لإنشاء الحسابات وتسجيل الدخول في أي موقع جديد:")
+                appendLine(
+                    "- secret_id=\"${defId.id}\" | ${defId.title} | email=\"${defId.email}\" | " +
+                        "username=\"${defId.username.ifBlank { defId.email.substringBefore('@') }}\" | " +
+                        "password=[محفوظ في الخزنة — استخدم fill_secret مع field=\"password\"]"
+                )
+                appendLine()
+            }
+            append(vaultText)
+        }
+    }
+
+    // ---------- Agent State & Chat Helpers ----------
+
+    fun updateAgentState(transform: (BrowserAgentUiState) -> BrowserAgentUiState) {
+        _agentStateFlow.value = transform(_agentStateFlow.value)
+    }
+
+    fun appendChat(entry: BrowserChatEntry) {
+        _chatFlow.value = (_chatFlow.value + entry).takeLast(80)
+        val ctx = appContext ?: return
+        runCatching {
+            val session = ProAiStorage.getOrCreateActiveSession(ctx)
+            val roleMapped = when (entry.role) {
+                "user" -> "user"
+                "system" -> "assistant"
+                else -> "assistant"
+            }
+            val textMapped = if (entry.role == "system" && !entry.text.startsWith("[النظام]")) {
+                "[المتصفح] ${entry.text}"
+            } else {
+                entry.text
+            }
+            val activeUrl = getActiveTabInfo()?.url.orEmpty()
+            val activeTitle = getActiveTabInfo()?.title.orEmpty()
+            ProAiStorage.appendMessageToSession(
+                context = ctx,
+                sessionId = session.id,
+                message = ProAiMessage(
+                    id = entry.id,
+                    role = roleMapped,
+                    text = textMapped,
+                    timestamp = entry.timestamp,
+                    screenContextLabel = if (activeTitle.isNotBlank()) "متصفح: ${activeTitle.take(36)}" else "متصفح نَسَق AI",
+                    executionLog = entry.executionLog
+                ),
+                screenPkg = "browser:${runCatching { android.net.Uri.parse(activeUrl).host.orEmpty() }.getOrDefault("")}",
+                screenLabel = activeTitle.take(40)
+            )
+        }
+    }
+
+    fun clearChat() {
+        val ctx = appContext
+        if (ctx != null) {
+            startNewSharedConversation(ctx)
+        } else {
+            _chatFlow.value = emptyList()
+            _memoryFlow.value = emptyMap()
+        }
+    }
+
+    fun updateMemory(updates: Map<String, String>) {
+        if (updates.isEmpty()) return
+        val next = LinkedHashMap(_memoryFlow.value)
+        updates.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) next[k.trim()] = v.trim() }
+        _memoryFlow.value = next
+        val ctx = appContext ?: return
+        runCatching {
+            val session = ProAiStorage.getOrCreateActiveSession(ctx)
+            ProAiStorage.updateSessionWorkingMemory(ctx, session.id, updates)
+        }
+    }
+
+    fun formatChatAsText(): String {
+        return _chatFlow.value.joinToString("\n\n") { m ->
+            val who = when (m.role) {
+                "user" -> "أنت"
+                "assistant" -> "متصفح نَسَق AI"
+                else -> "النظام"
+            }
+            val stepTag = m.stepIndex?.let { " [خطوة $it]" }.orEmpty()
+            val log = m.executionLog?.let { "\n  ↳ $it" }.orEmpty()
+            "$who$stepTag: ${m.text}$log"
+        }
+    }
+
+    // ---------- Tab Management ----------
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun createTab(context: Context, initialUrl: String = "https://www.google.com", switchTo: Boolean = true, desktopMode: Boolean = false): String {
+        val ctx = context.applicationContext
+        appContext = ctx
+        val tabId = "T" + (tabsMap.size + 1) + "_" + UUID.randomUUID().toString().take(3)
+        val wv = WebView(ctx)
+        val info = BrowserTabInfo(
+            id = tabId,
+            title = "تبويب جديد",
+            url = normalizeUrlOrSearch(initialUrl),
+            desktopMode = desktopMode
+        )
+        val managed = ManagedTab(tabId, wv, info)
+        configureWebView(ctx, managed)
+        tabsMap[tabId] = managed
+        if (switchTo || _activeTabIdFlow.value.isBlank()) {
+            _activeTabIdFlow.value = tabId
+        }
+        emitTabs()
+        wv.loadUrl(info.url)
+        return tabId
+    }
+
+    fun getTabWebView(tabId: String): WebView? {
+        val wv = tabsMap[tabId]?.webView ?: return null
+        // Safely detach from any previous parent container when re-mounting in Compose
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        return wv
+    }
+
+    fun getActiveTabId(): String = _activeTabIdFlow.value.ifBlank { tabsMap.keys.firstOrNull().orEmpty() }
+
+    fun getActiveTabInfo(): BrowserTabInfo? = tabsMap[getActiveTabId()]?.info
+
+    fun switchTab(tabId: String): Boolean {
+        if (!tabsMap.containsKey(tabId)) return false
+        _activeTabIdFlow.value = tabId
+        emitTabs()
+        return true
+    }
+
+    fun closeTab(tabId: String): Boolean {
+        if (tabsMap.size <= 1) {
+            // Keep at least one tab open; reset to Google
+            val only = tabsMap.values.firstOrNull() ?: return false
+            only.webView.loadUrl("https://www.google.com")
+            return true
+        }
+        val removed = tabsMap.remove(tabId) ?: return false
+        runCatching {
+            (removed.webView.parent as? ViewGroup)?.removeView(removed.webView)
+            removed.webView.stopLoading()
+            removed.webView.destroy()
+        }
+        if (_activeTabIdFlow.value == tabId) {
+            _activeTabIdFlow.value = tabsMap.keys.lastOrNull().orEmpty()
+        }
+        emitTabs()
+        return true
+    }
+
+    fun navigate(tabId: String, input: String) {
+        val tab = tabsMap[tabId] ?: return
+        val normalized = normalizeUrlOrSearch(input)
+        tab.info = tab.info.copy(url = normalized, isLoading = true, lastHttpError = null)
+        emitTabs()
+        tab.webView.loadUrl(normalized)
+    }
+
+    fun reload(tabId: String) {
+        tabsMap[tabId]?.webView?.reload()
+    }
+
+    fun goBack(tabId: String): Boolean {
+        val wv = tabsMap[tabId]?.webView ?: return false
+        return if (wv.canGoBack()) {
+            wv.goBack()
+            true
+        } else false
+    }
+
+    fun goForward(tabId: String): Boolean {
+        val wv = tabsMap[tabId]?.webView ?: return false
+        return if (wv.canGoForward()) {
+            wv.goForward()
+            true
+        } else false
+    }
+
+    fun toggleDesktopMode(tabId: String) {
+        val tab = tabsMap[tabId] ?: return
+        val next = !tab.info.desktopMode
+        tab.info = tab.info.copy(desktopMode = next)
+        tab.webView.settings.apply {
+            userAgentString = if (next) DESKTOP_UA else MOBILE_UA
+            useWideViewPort = true
+            loadWithOverviewMode = true
+        }
+        emitTabs()
+        tab.webView.reload()
+    }
+
+    fun describeOpenTabsForAi(): String {
+        val active = getActiveTabId()
+        return tabsMap.values.joinToString("\n") { t ->
+            val mark = if (t.id == active) "★ [ACTIVE]" else " "
+            "$mark tab_id=\"${t.id}\" | ${t.info.title.take(40)} | ${t.info.url}"
+        }
+    }
+
+    fun normalizeUrlOrSearch(raw: String): String {
+        val s = raw.trim()
+        if (s.isBlank()) return "https://www.google.com"
+        if (s.startsWith("http://") || s.startsWith("https://")) return s
+        if (s.contains(".") && !s.contains(" ")) return "https://$s"
+        return "https://www.google.com/search?q=" + android.net.Uri.encode(s)
+    }
+
+    private fun emitTabs() {
+        _tabsFlow.value = tabsMap.values.map { it.info }
+        appContext?.let { ctx -> saveTabUrlsSnapshot(ctx) }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureWebView(ctx: Context, tab: ManagedTab) {
+        val wv = tab.webView
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            cm.setAcceptThirdPartyCookies(wv, true)
+        }
+
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(true)
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            allowFileAccess = true
+            cacheMode = WebSettings.LOAD_DEFAULT
+            mediaPlaybackRequiresUserGesture = false
+            userAgentString = if (tab.info.desktopMode) DESKTOP_UA else MOBILE_UA
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            }
+        }
+
+        wv.addJavascriptInterface(VaultBridge(ctx), "NasaqVaultBridge")
+
+        wv.setDownloadListener { dlUrl, userAgent, contentDisposition, mimetype, contentLength ->
+            ProBrowserDownloads.enqueueDownload(
+                context = ctx,
+                rawUrl = dlUrl,
+                userAgent = userAgent,
+                contentDisposition = contentDisposition,
+                mimeType = mimetype,
+                contentLength = contentLength
+            ) { msg ->
+                appendChat(BrowserChatEntry(role = "system", text = msg))
+            }
+        }
+
+        wv.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                val u = url.orEmpty()
+                tab.consoleErrors.clear()
+                tab.info = tab.info.copy(
+                    url = u.ifBlank { tab.info.url },
+                    isLoading = true,
+                    progress = 15,
+                    canGoBack = view?.canGoBack() ?: false,
+                    canGoForward = view?.canGoForward() ?: false,
+                    consoleErrorCount = 0,
+                    lastHttpError = null,
+                    isGoogleBlocked = isGoogleSignInRejectedUrl(u)
+                )
+                emitTabs()
+                view?.evaluateJavascript(ProBrowserDomScript.INSTALL_HOOKS_JS, null)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                val u = url.orEmpty().ifBlank { tab.info.url }
+                CookieManager.getInstance().flush()
+                view?.evaluateJavascript(ProBrowserDomScript.INSTALL_HOOKS_JS, null)
+                tab.info = tab.info.copy(
+                    url = u,
+                    title = view?.title?.takeIf { it.isNotBlank() } ?: tab.info.title,
+                    isLoading = false,
+                    progress = 100,
+                    canGoBack = view?.canGoBack() ?: false,
+                    canGoForward = view?.canGoForward() ?: false,
+                    isGoogleBlocked = isGoogleSignInRejectedUrl(u)
+                )
+                emitTabs()
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                if (request?.isForMainFrame == true && errorResponse != null) {
+                    val msg = "HTTP ${errorResponse.statusCode} ${errorResponse.reasonPhrase}"
+                    tab.info = tab.info.copy(lastHttpError = msg)
+                    emitTabs()
+                }
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                if (request?.isForMainFrame == true && error != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    tab.info = tab.info.copy(lastHttpError = "NET ${error.errorCode}: ${error.description}")
+                    emitTabs()
+                }
+            }
+
+            override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                handler?.cancel()
+                tab.info = tab.info.copy(lastHttpError = "SSL_ERROR")
+                emitTabs()
+            }
+        }
+
+        wv.webChromeClient = object : WebChromeClient() {

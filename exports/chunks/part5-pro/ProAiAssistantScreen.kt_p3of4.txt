@@ -1,0 +1,405 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/ProAiAssistantScreen.kt
+// Chunk: 3/4 | Lines: 825-1226 (of 1420)
+
+                            Text(
+                                "يسجّل تلقائياً كيف تحرّك المساعد، كيف قرأ الحقول والـ nearLabel، كيف كتب وتحقّق من القيمة، وهل تغيّرت الشاشة (مع إخفاء جميع كلمات السر والمفاتيح).",
+                                fontSize = 11.2.sp,
+                                color = Color(0xFFCBD5E1),
+                                lineHeight = 16.sp
+                            )
+
+                            Surface(
+                                color = Color(0xFF0B1020),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        "${traceStats.runCount} تشغيل · ${traceStats.totalActions} حركة · ${traceStats.failedActions} فشل · ${traceStats.anomalyCount} تنبيه",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (traceStats.failedActions > 0 || traceStats.anomalyCount > 0) Color(0xFFFBBF24) else Color(0xFF5EEAD4)
+                                    )
+                                    if (traceStats.latestSummary.isNotBlank()) {
+                                        Text(
+                                            "آخر جلسة: ${traceStats.latestSummary}",
+                                            fontSize = 10.8.sp,
+                                            color = NasaqMuted
+                                        )
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                color = Color(0xFF0A1624),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, Color(0xFF1E3A5F)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "فاحص الإنساني (مقارنة بالأداء البشري)",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF38BDF8)
+                                        )
+                                        Text(
+                                            if (humanityMetrics.hasData) "${humanityMetrics.overallScore}/100" else "—",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = when {
+                                                !humanityMetrics.hasData -> NasaqMuted
+                                                humanityMetrics.overallScore >= 80 -> Color(0xFF34D399)
+                                                humanityMetrics.overallScore >= 60 -> Color(0xFFFBBF24)
+                                                else -> Color(0xFFF87171)
+                                            }
+                                        )
+                                    }
+                                    Text(
+                                        humanityMetrics.gradeLabel,
+                                        fontSize = 10.8.sp,
+                                        color = Color(0xFFCBD5E1)
+                                    )
+                                    if (humanityMetrics.hasData) {
+                                        Text(
+                                            "السرعة ${humanityMetrics.subScores.speed} · المباشرة ${humanityMetrics.subScores.directness} · الدقة ${humanityMetrics.subScores.accuracy} · التجميع ${humanityMetrics.subScores.batching} · التمرير ${humanityMetrics.subScores.scrollEfficiency}",
+                                            fontSize = 10.2.sp,
+                                            color = NasaqMuted
+                                        )
+                                        Text(
+                                            "تراجعات: ${humanityMetrics.backtrackCount} · تكرار: ${humanityMetrics.repeatedActionCount} · مهدرة: ${humanityMetrics.wastedActionCount} · ${"%.2f".format(humanityMetrics.batchingRatio)} حركة/خطوة · ${"%.1f".format(humanityMetrics.speedRatio)}x من زمن الإنسان",
+                                            fontSize = 10.2.sp,
+                                            color = Color(0xFF93C5FD)
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            humanityMetrics = ProHumanityInspector.analyze(context)
+                                            copyToClipboard(
+                                                "تقرير فاحص الإنساني",
+                                                ProHumanityInspector.formatCopyableReport(context)
+                                            )
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("نسخ تقرير فاحص الإنساني", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(
+                                    onClick = {
+                                        traceStats = ProAiTraceRecorder.getStats(context)
+                                        humanityMetrics = ProHumanityInspector.analyze(context)
+                                        val len = ProUnifiedDiagnostics.copyAllReportsToClipboard(context)
+                                        statusNotice = true to "تم نسخ كل التقارير الشاملة (الجهاز + التدقيق + الإنساني + الحصص + المتصفح + المساعد) ($len حرف) ✓"
+                                    },
+                                    modifier = Modifier.weight(1.5f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED))
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, null, Modifier.size(15.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("نسخ كل التقارير الشاملة (زر واحد)", fontSize = 10.6.sp, fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        traceStats = ProAiTraceRecorder.getStats(context)
+                                        humanityMetrics = ProHumanityInspector.analyze(context)
+                                        showTracePreview = !showTracePreview
+                                    },
+                                    modifier = Modifier.weight(0.65f),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                                ) {
+                                    Text(if (showTracePreview) "إخفاء" else "عرض", fontSize = 11.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        ProAiTraceRecorder.clearAll(context)
+                                        traceStats = ProAiTraceRecorder.getStats(context)
+                                        humanityMetrics = ProHumanityInspector.analyze(context)
+                                        showTracePreview = false
+                                        statusNotice = true to "تم مسح سجل تحركات النموذج ✓"
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    Text("مسح", fontSize = 11.sp, color = Color(0xFFF87171))
+                                }
+                            }
+
+                            if (showTracePreview) {
+                                Surface(
+                                    color = Color(0xFF070B14),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = ProAiTraceRecorder.formatReport(context, maxRuns = 2).take(3500),
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 9.5.sp,
+                                        lineHeight = 13.sp,
+                                        color = Color(0xFFCBD5E1),
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Saved Persistent Conversations Section
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("المحادثات المحفوظة (${sessions.size})", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        TextButton(
+                            onClick = {
+                                val s = ProAiStorage.createNewSession(context)
+                                activeSessionId = s.id
+                                sessions = ProAiStorage.loadSessions(context)
+                                ProBrowserManager.reloadFromSharedSession(context)
+                            }
+                        ) {
+                            Icon(Icons.Default.Add, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("محادثة جديدة")
+                        }
+                    }
+                }
+
+                items(sessions, key = { it.id }) { session ->
+                    val isActive = session.id == activeSessionId
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isActive) Color(0xFF14273D) else NasaqSurface
+                        ),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isActive) "✦ ${session.title} (نشطة)" else session.title,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = if (isActive) NasaqGold else Color.White
+                                )
+                                val info = buildString {
+                                    append("${session.messages.size} رسالة")
+                                    if (session.workingMemory.isNotEmpty()) {
+                                        append(" · ${session.workingMemory.size} ذاكرة")
+                                    }
+                                    if (session.lastPackage.isNotBlank()) {
+                                        append(" · ")
+                                        append(session.lastPackage.substringAfterLast('.'))
+                                    }
+                                }
+                                Text(info, fontSize = 11.sp, color = NasaqMuted)
+                            }
+                            IconButton(
+                                onClick = {
+                                    val fullText = session.messages.joinToString("\n\n") { m ->
+                                        val w = if (m.role == "user") "أنت" else "المساعد"
+                                        "$w: ${m.text}"
+                                    }
+                                    copyToClipboard("المحادثة", fullText)
+                                }
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "نسخ", tint = Color(0xFF38BDF8), modifier = Modifier.size(17.dp))
+                            }
+                            TextButton(
+                                onClick = {
+                                    ProAiStorage.setActiveSessionId(context, session.id)
+                                    activeSessionId = session.id
+                                    ProBrowserManager.reloadFromSharedSession(context)
+                                    startFloatingOrb(expandImmediately = true)
+                                }
+                            ) { Text("فتح", fontSize = 12.sp) }
+                            IconButton(
+                                onClick = {
+                                    ProAiStorage.deleteSession(context, session.id)
+                                    ProBrowserManager.reloadFromSharedSession(context)
+                                    refreshStates()
+                                }
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = "حذف", tint = Color(0xFFF87171), modifier = Modifier.size(17.dp))
+                            }
+                        }
+                    }
+                }
+
+                item { Spacer(Modifier.height(24.dp)) }
+            }
+        } else {
+            // ---------- SUB-TAB 1: SECRETS VAULT & PASSWORD MANAGER ----------
+            val filteredSecrets = remember(secrets, secretSearch, selectedCategoryFilter) {
+                secrets.filter { s ->
+                    val catOk = selectedCategoryFilter == "all" || s.category == selectedCategoryFilter
+                    val q = secretSearch.trim().lowercase()
+                    val qOk = q.isBlank() ||
+                        s.title.lowercase().contains(q) ||
+                        s.siteOrPackage.lowercase().contains(q) ||
+                        s.email.lowercase().contains(q) ||
+                        s.username.lowercase().contains(q) ||
+                        s.notes.lowercase().contains(q)
+                    catOk && qOk
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item {
+                    Spacer(Modifier.height(4.dp))
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF102438)),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.VerifiedUser, null, tint = NasaqGold)
+                                Spacer(Modifier.width(8.dp))
+                                Text("خزنة الأسرار والحسابات (مشفّرة ومربوطة بالذكاء)", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color.White)
+                            }
+                            Text(
+                                "تحفظ تلقائياً عمليات تسجيل الدخول، إنشاء الحسابات، البريد، كلمات السر، ومفاتيح API في جميع المواقع والتطبيقات، كما تتيح الإضافة اليدوية ويسحب منها المساعد الذكي تلقائياً عند الحاجة.",
+                                fontSize = 11.5.sp,
+                                color = Color(0xFFCBD5E1),
+                                lineHeight = 17.sp
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("الالتقاط التلقائي للأسرار (يتطلب إمكانية الوصول)", fontSize = 12.sp, color = Color(0xFF5EEAD4))
+                                Switch(
+                                    checked = autoCaptureSecrets,
+                                    onCheckedChange = {
+                                        autoCaptureSecrets = it
+                                        ProSecretsVault.setAutoCaptureEnabled(context, it)
+                                    }
+                                )
+                            }
+
+                            Button(
+                                onClick = { openSecretForm(null) },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = NasaqTeal)
+                            ) {
+                                Icon(Icons.Default.Add, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("إضافة سر / حساب / اشتراك يدوياً", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                statusNotice?.let { (ok, text) ->
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = if (ok) Color(0xFF0A2E2B) else Color(0xFF2D1216)),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(text, color = if (ok) Color(0xFF5EEAD4) else Color(0xFFFCA5A5), fontSize = 11.5.sp, modifier = Modifier.padding(10.dp))
+                        }
+                    }
+                }
+
+                if (showSecretEditor) {
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = NasaqSurface),
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    if (editingSecretId == null) "إضافة سر جديد إلى الخزنة" else "تعديل بيانات السر",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = NasaqGold
+                                )
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    listOf(
+                                        SecretEntry.CATEGORY_ACCOUNT to "حساب",
+                                        SecretEntry.CATEGORY_API_KEY to "مفتاح API",
+                                        SecretEntry.CATEGORY_SUBSCRIPTION to "اشتراك",
+                                        SecretEntry.CATEGORY_OTHER to "أخرى"
+                                    ).forEach { (cat, lbl) ->
+                                        FilterChip(
+                                            selected = sCategory == cat,
+                                            onClick = { sCategory = cat },
+                                            label = { Text(lbl, fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+
+                                OutlinedTextField(
+                                    value = sTitle,
+                                    onValueChange = { sTitle = it },
+                                    label = { Text("اسم الحساب أو الخدمة (مثلاً: GitHub / Render)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = sSite,
+                                    onValueChange = { sSite = it },
+                                    label = { Text("الموقع أو التطبيق (مثل github.com)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = sUrl,
+                                    onValueChange = { sUrl = it },
+                                    label = { Text("الرابط المباشر (اختياري)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = sEmail,
+                                    onValueChange = { sEmail = it },
+                                    label = { Text("البريد الإلكتروني") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = sUsername,
+                                    onValueChange = { sUsername = it },
+                                    label = { Text("اسم المستخدم (Username)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = sPassword,
+                                    onValueChange = { sPassword = it },
+                                    label = { Text("كلمة السر") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = sToken,
+                                    onValueChange = { sToken = it },
+                                    label = { Text("مفتاح API / توكن / رمز اشتراك") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )

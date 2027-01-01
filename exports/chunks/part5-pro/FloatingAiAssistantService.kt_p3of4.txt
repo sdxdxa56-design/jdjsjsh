@@ -1,0 +1,533 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/pro/FloatingAiAssistantService.kt
+// Chunk: 3/4 | Lines: 1242-1771 (of 1867)
+
+                session = sessionNow,
+                history = historyBefore,
+                userInstruction = instruction,
+                screen = freshCapture,
+                isContinuationStep = false
+            )
+            val aiLatencyMs = System.currentTimeMillis() - tAi
+
+            if (!response.ok) {
+                ProAiTraceRecorder.recordNotice(
+                    applicationContext,
+                    runId,
+                    1,
+                    if (response.needsKeyReplacement) "KEY_QUOTA" else "API_ERROR",
+                    response.errorMessage ?: "Unknown Gemini error"
+                )
+                ProAiTraceRecorder.finishRun(applicationContext, runId, "API_ERROR")
+                activeTraceRunId = null
+                if (response.needsKeyReplacement) {
+                    pendingRetryInstruction = instruction
+                    pendingRetryIsContinuation = false
+                    showKeySwitcher = true
+                    refreshKeySwitcherBar()
+                }
+                currentSession = ProAiStorage.appendMessageToSession(
+                    applicationContext,
+                    sessionId,
+                    ProAiMessage(
+                        role = "assistant",
+                        text = if (response.needsKeyReplacement) {
+                            "⚠ انتهى رصيد المفتاح الحالي أو المفتاح غير صالح: ${response.errorMessage}\nألصق مفتاحاً جديداً بالخانة فوق 🔑 واضغط «حفظ ومتابعة» لتكملة نفس المحادثة فوراً دون نسيان أي شيء."
+                        } else {
+                            "تعذر الحصول على رد من Gemini: ${response.errorMessage ?: "خطأ غير معروف"}"
+                        }
+                    )
+                )
+                isChatting = false
+                renderMessagesList()
+                refreshControlRow()
+                refreshChatStatusAndHeader()
+                return
+            }
+
+            ProAiTraceRecorder.recordStepDecision(
+                context = applicationContext,
+                runId = runId,
+                step = 1,
+                screenPkg = freshCapture.packageName,
+                urlOrTitle = freshCapture.pageTitleOrUrl,
+                nodeCount = freshCapture.nodes.size,
+                hasScreenshot = freshCapture.screenshotBase64 != null,
+                screenHash = freshCapture.screenHash,
+                modelUsed = response.usedModel.ifBlank { model },
+                aiLatencyMs = aiLatencyMs,
+                replyText = response.replyText,
+                actions = response.actions,
+                wantsContinue = response.wantsContinueAfter,
+                usedProvider = response.usedProvider,
+                usedKeyLabel = response.usedKeyLabel,
+                promptChars = response.promptChars,
+                screenshotKb = response.screenshotKb,
+                attempts = response.attempts
+            )
+
+            val quotaPrefix = if (response.quotaNotices.isNotEmpty()) {
+                response.quotaNotices.distinct().take(3).joinToString("\n") + "\n\n"
+            } else ""
+            val assistantMsg = ProAiMessage(
+                role = "assistant",
+                text = quotaPrefix + response.replyText,
+                actions = response.actions
+            )
+            currentSession = ProAiStorage.appendMessageToSession(
+                applicationContext,
+                sessionId,
+                assistantMsg
+            )
+            isChatting = false
+            refreshControlRow()
+            refreshChatStatusAndHeader()
+            renderMessagesList()
+
+            if (response.actions.isNotEmpty() || response.wantsContinueAfter) {
+                executeGrantedActions(
+                    msg = assistantMsg,
+                    autoContinueAfter = true,
+                    forceContinueAfter = response.wantsContinueAfter,
+                    traceRunId = runId
+                )
+            } else {
+                ProAiTraceRecorder.finishRun(applicationContext, runId, "COMPLETED")
+                activeTraceRunId = null
+            }
+        } catch (ce: CancellationException) {
+            ProAiTraceRecorder.finishRun(applicationContext, runId, "CANCELLED")
+            if (activeTraceRunId == runId) activeTraceRunId = null
+            throw ce
+        } finally {
+            withContext(Dispatchers.Main) {
+                rootFrame?.visibility = View.VISIBLE
+                isChatting = false
+                refreshControlRow()
+                refreshChatStatusAndHeader()
+            }
+        }
+    }
+
+    private fun executeGrantedActions(
+        msg: ProAiMessage,
+        autoContinueAfter: Boolean,
+        forceContinueAfter: Boolean = false,
+        traceRunId: String? = activeTraceRunId
+    ) {
+        if (isExecutingActions || isChatting) return
+        if (msg.actions.isEmpty() && !forceContinueAfter) return
+        val session = currentSession ?: return
+
+        if (!AccessibilityScreenAgent.isServiceConnected()) {
+            ProAiTraceRecorder.recordNotice(
+                applicationContext,
+                traceRunId,
+                1,
+                "NO_SERVICE",
+                "Accessibility service disconnected before execution"
+            )
+            ProAiTraceRecorder.finishRun(applicationContext, traceRunId, "FAILED")
+            if (activeTraceRunId == traceRunId) activeTraceRunId = null
+            ProAiStorage.updateLastAssistantExecutionLog(
+                applicationContext,
+                session.id,
+                msg.id,
+                "⚠ تعذر التنفيذ: فعّل خدمة إمكانية الوصول لـ نَسَق دِك أولاً."
+            )
+            currentSession = ProAiStorage.getOrCreateActiveSession(applicationContext)
+            renderMessagesList()
+            return
+        }
+
+        // Capture original goal if not set yet
+        if (activeGoalText.isBlank()) {
+            activeGoalText = session.messages.lastOrNull { it.role == "user" }?.text ?: msg.text
+        }
+        val effectiveRunId = traceRunId ?: ProAiTraceRecorder.startRun(applicationContext, session.id, activeGoalText)
+        activeTraceRunId = effectiveRunId
+
+        activeTaskJob?.cancel()
+        activeTaskJob = serviceScope.launch {
+            isExecutingActions = true
+            var finalStatus = "COMPLETED"
+            try {
+                if (msg.actions.isNotEmpty()) {
+                    renderLiveExecutionPill("⚡ خطوة 1: جاري تنفيذ الخطة...")
+                    val (log, hadFailure) = executeActionsBatch(
+                        sessionId = session.id,
+                        actions = msg.actions,
+                        step = 1,
+                        runId = effectiveRunId
+                    )
+                    ProAiStorage.updateLastAssistantExecutionLog(applicationContext, session.id, msg.id, log)
+                    currentSession = ProAiStorage.getOrCreateActiveSession(applicationContext)
+
+                    val shouldContinue = autoContinueAfter && (
+                        forceContinueAfter ||
+                            hadFailure ||
+                            msg.actions.any {
+                                it.type == "open_url" ||
+                                    it.type == "tap_node" ||
+                                    it.type == "tap_xy" ||
+                                    it.type == "scroll" ||
+                                    it.type == "scroll_to_text" ||
+                                    it.submit
+                            } ||
+                            lastAiWantsContinueHint(msg.text)
+                        )
+
+                    if (shouldContinue) {
+                        val lastGoal = activeGoalText.ifBlank { "أكمل المهمة السابقة بناءً على النتيجة الظاهرة" }
+                        val loopWarn = ProAiTraceRecorder.getRepeatLoopWarning()?.let { "\n[$it]" }.orEmpty()
+                        finalStatus = runMultiStepContinuation(
+                            sessionId = session.id,
+                            goalText = "$lastGoal\n[نتيجة الخطوة 1: $log]$loopWarn",
+                            initialStepIndex = 2,
+                            traceRunId = effectiveRunId
+                        )
+                    } else {
+                        finalStatus = if (hadFailure) "COMPLETED_WITH_ERRORS" else "COMPLETED"
+                        rootFrame?.visibility = View.GONE
+                        delay(700L)
+                        lastScreenCapture = AccessibilityScreenAgent.captureScreen(
+                            applicationContext,
+                            includeScreenshot = ProAiStorage.isIncludeScreenshot(applicationContext)
+                        )
+                    }
+                } else {
+                    val lastGoal = activeGoalText.ifBlank { "أكمل المهمة السابقة بناءً على الشاشة الحالية" }
+                    finalStatus = runMultiStepContinuation(
+                        sessionId = session.id,
+                        goalText = lastGoal,
+                        initialStepIndex = 2,
+                        traceRunId = effectiveRunId
+                    )
+                }
+            } catch (_: CancellationException) {
+                finalStatus = "CANCELLED"
+                TempDiagnosticsInspector.log("PRO_AI_EXEC", "Granted execution cancelled by user")
+            } finally {
+                ProAiTraceRecorder.finishRun(applicationContext, effectiveRunId, finalStatus)
+                if (activeTraceRunId == effectiveRunId) activeTraceRunId = null
+                withContext(Dispatchers.Main) {
+                    isExecutingActions = false
+                    rootFrame?.visibility = View.VISIBLE
+                    renderExpandedChatWindow()
+                }
+            }
+        }
+    }
+
+    private fun lastAiWantsContinueHint(text: String): Boolean {
+        val lower = text.lowercase()
+        return lower.contains("التالية") ||
+            lower.contains("متابعة") ||
+            lower.contains("انتقال") ||
+            lower.contains("بعد ذلك") ||
+            lower.contains("ستفتح")
+    }
+
+    private suspend fun runMultiStepContinuation(
+        sessionId: String,
+        goalText: String,
+        initialStepIndex: Int,
+        traceRunId: String? = activeTraceRunId
+    ): String {
+        val runId = traceRunId ?: ProAiTraceRecorder.startRun(applicationContext, sessionId, goalText).also {
+            activeTraceRunId = it
+        }
+        val maxSteps = 14
+        var step = initialStepIndex
+        var nextInstruction = goalText
+        var finalStatus = "MAX_STEPS"
+        var lastHadFailure = false
+        var lastActionWasCleanScroll = false
+        var lastScrollDir = ""
+        var scrollFlipCount = 0
+        var unchangedScrollCount = 0
+        var lastActionSig = ""
+        var unchangedSameActionCount = 0
+        var lastStepScreenHash = ""
+
+        while (step <= maxSteps && isExecutingActions) {
+            renderLiveExecutionPill("⚡ خطوة $step/$maxSteps: فحص الصفحة التالية...")
+            delay(if (lastActionWasCleanScroll) 450L else 850L)
+
+            val wantShot = ProAiStorage.isIncludeScreenshot(applicationContext) && !lastActionWasCleanScroll
+            rootFrame?.visibility = View.GONE
+            delay(if (wantShot) 200L else 90L)
+            val capture = AccessibilityScreenAgent.captureScreen(
+                applicationContext,
+                includeScreenshot = wantShot
+            )
+            lastScreenCapture = capture
+            lastStepScreenHash = capture.screenHash
+            rootFrame?.visibility = View.VISIBLE
+            renderLiveExecutionPill(
+                if (wantShot) "⚡ خطوة $step/$maxSteps: تحليل Gemini..."
+                else "⚡ خطوة $step/$maxSteps: تحليل DOM سريع..."
+            )
+
+            val sessionNow = currentSession ?: ProAiStorage.getOrCreateActiveSession(applicationContext)
+            val apiKey = ProAiStorage.getApiKey(applicationContext)
+            val model = ProAiStorage.getSelectedModel(applicationContext)
+
+            val tAi = System.currentTimeMillis()
+            val response = ProGeminiClient.sendTurn(
+                context = applicationContext,
+                apiKey = apiKey,
+                preferredModel = model,
+                session = sessionNow,
+                history = sessionNow.messages,
+                userInstruction = nextInstruction,
+                screen = capture,
+                isContinuationStep = true
+            )
+            val aiLatencyMs = System.currentTimeMillis() - tAi
+
+            if (!response.ok) {
+                ProAiTraceRecorder.recordNotice(
+                    applicationContext,
+                    runId,
+                    step,
+                    if (response.needsKeyReplacement) "KEY_QUOTA" else "API_ERROR",
+                    response.errorMessage ?: "Continuation Gemini error"
+                )
+                finalStatus = "API_ERROR"
+                if (response.needsKeyReplacement) {
+                    pendingRetryInstruction = nextInstruction
+                    pendingRetryIsContinuation = true
+                    showKeySwitcher = true
+                }
+                currentSession = ProAiStorage.appendMessageToSession(
+                    applicationContext,
+                    sessionId,
+                    ProAiMessage(
+                        role = "assistant",
+                        text = if (response.needsKeyReplacement) {
+                            "⚠ انتهى رصيد مفتاح API أثناء الخطوة $step: ${response.errorMessage}\nألصق مفتاحاً جديداً في 🔑 بالأعلى واضغط «حفظ ومتابعة» لاستكمال باقي الخطوات فوراً!"
+                        } else {
+                            "توقفت المتابعة في الخطوة $step: ${response.errorMessage}"
+                        }
+                    )
+                )
+                break
+            }
+
+            ProAiTraceRecorder.recordStepDecision(
+                context = applicationContext,
+                runId = runId,
+                step = step,
+                screenPkg = capture.packageName,
+                urlOrTitle = capture.pageTitleOrUrl,
+                nodeCount = capture.nodes.size,
+                hasScreenshot = capture.screenshotBase64 != null,
+                screenHash = capture.screenHash,
+                modelUsed = response.usedModel.ifBlank { model },
+                aiLatencyMs = aiLatencyMs,
+                replyText = response.replyText,
+                actions = response.actions,
+                wantsContinue = response.wantsContinueAfter,
+                usedProvider = response.usedProvider,
+                usedKeyLabel = response.usedKeyLabel,
+                promptChars = response.promptChars,
+                screenshotKb = response.screenshotKb,
+                attempts = response.attempts
+            )
+
+            val contQuotaPrefix = if (response.quotaNotices.isNotEmpty()) {
+                response.quotaNotices.distinct().take(2).joinToString("\n") + "\n\n"
+            } else ""
+            if (response.actions.isEmpty()) {
+                currentSession = ProAiStorage.appendMessageToSession(
+                    applicationContext,
+                    sessionId,
+                    ProAiMessage(role = "assistant", text = contQuotaPrefix + response.replyText)
+                )
+                finalStatus = if (lastHadFailure) "COMPLETED_WITH_ERRORS" else "COMPLETED"
+                break
+            }
+
+            renderLiveExecutionPill("⚡ خطوة $step/$maxSteps: ${response.actions.first().label.take(24)}")
+            val (stepLog, hadFailure) = executeActionsBatch(
+                sessionId = sessionId,
+                actions = response.actions,
+                step = step,
+                runId = runId
+            )
+            lastHadFailure = hadFailure
+            val postStepHash = AccessibilityScreenAgent.quickScreenHash(applicationContext)
+            val stepChangedScreen = postStepHash != lastStepScreenHash
+            val isPureScroll = response.actions.all { it.type.equals("scroll", ignoreCase = true) }
+            lastActionWasCleanScroll = isPureScroll && !hadFailure && stepChangedScreen
+
+            if (isPureScroll && response.actions.isNotEmpty()) {
+                val curDir = response.actions.last().direction.orEmpty().lowercase().ifBlank { "down" }
+                if (lastScrollDir.isNotBlank() && lastScrollDir != curDir) {
+                    scrollFlipCount++
+                }
+                lastScrollDir = curDir
+                unchangedScrollCount = if (!stepChangedScreen) unchangedScrollCount + 1 else 0
+            } else {
+                scrollFlipCount = 0
+                unchangedScrollCount = 0
+                lastScrollDir = ""
+            }
+
+            val curSig = response.actions.joinToString("|") {
+                "${it.type.lowercase()}:${it.nodeId ?: -1}:${it.direction.orEmpty()}:${it.url.orEmpty().take(40)}:${it.text.orEmpty().take(24)}"
+            }
+            if (curSig == lastActionSig && !stepChangedScreen) {
+                unchangedSameActionCount++
+            } else {
+                unchangedSameActionCount = 0
+            }
+            lastActionSig = curSig
+
+            val stepMsg = ProAiMessage(
+                role = "assistant",
+                text = response.replyText,
+                actions = response.actions,
+                executionLog = stepLog
+            )
+            currentSession = ProAiStorage.appendMessageToSession(
+                applicationContext,
+                sessionId,
+                stepMsg
+            )
+
+            if (scrollFlipCount >= 3 || unchangedScrollCount >= 2 || unchangedSameActionCount >= 2) {
+                val reason = when {
+                    scrollFlipCount >= 3 -> "توقف تلقائي لمنع حلقة التمرير ذهاباً وإياباً ($scrollFlipCount مرات)."
+                    unchangedScrollCount >= 2 -> "توقف تلقائي لأن التمرير وصل نهاية الصفحة أو لم يتغيّر المحتوى ($unchangedScrollCount مرات)."
+                    else -> "توقف تلقائي لأن نفس الإجراء تكرر دون تغيير في الشاشة ($unchangedSameActionCount مرات)."
+                }
+                ProAiTraceRecorder.recordNotice(applicationContext, runId, step, "CIRCUIT_BREAKER", reason)
+                currentSession = ProAiStorage.appendMessageToSession(
+                    applicationContext,
+                    sessionId,
+                    ProAiMessage(role = "assistant", text = "⏹ $reason\nيمكنك توجيه خطوة محددة أو الضغط «متابعة» بعد تعديل الصفحة.")
+                )
+                finalStatus = "STOPPED_LOOP_GUARD"
+                break
+            }
+
+            if (!response.wantsContinueAfter && !hadFailure) {
+                // Capture final resulting state
+                rootFrame?.visibility = View.GONE
+                delay(750L)
+                lastScreenCapture = AccessibilityScreenAgent.captureScreen(
+                    applicationContext,
+                    includeScreenshot = ProAiStorage.isIncludeScreenshot(applicationContext)
+                )
+                finalStatus = "COMPLETED"
+                break
+            }
+
+            val loopWarn = ProAiTraceRecorder.getRepeatLoopWarning()?.let { "\n[$it]" }.orEmpty()
+            val extraHint = if (!stepChangedScreen) {
+                "\n[تنبيه: الشاشة لم تتغير بعد الخطوة السابقة — لا تكرر نفس الإجراء أو التمرير! جرّب scroll_to_text أو عنصراً آخر أو أوقف المهمة واسأل المستخدم.]"
+            } else ""
+            nextInstruction = "واصل تنفيذ الهدف الأصلي:\n$activeGoalText\n[نتيجة الخطوة $step: $stepLog]$loopWarn$extraHint"
+            step++
+        }
+        return finalStatus
+    }
+
+    private suspend fun executeActionsBatch(
+        sessionId: String,
+        actions: List<ProAiAction>,
+        step: Int = 1,
+        runId: String? = activeTraceRunId
+    ): Pair<String, Boolean> {
+        val frame = rootFrame
+        withContext(Dispatchers.Main) {
+            frame?.visibility = View.GONE
+        }
+        delay(220L)
+
+        val logs = mutableListOf<String>()
+        var anyFailure = false
+        val memoryUpdates = LinkedHashMap<String, String>()
+
+        for (act in actions) {
+            val targetSnap = act.nodeId?.let { AccessibilityScreenAgent.getNodeSnapshot(it) }
+            val execResult = when (act.type.lowercase()) {
+                "tap_node" -> AccessibilityScreenAgent.tapNodeDetailed(applicationContext, act.nodeId ?: -1)
+                "tap_xy" -> AccessibilityScreenAgent.tapNormalizedDetailed(applicationContext, act.x ?: 0.5f, act.y ?: 0.5f)
+                "fill_node" -> AccessibilityScreenAgent.fillNodeDetailed(
+                    applicationContext,
+                    act.nodeId ?: -1,
+                    act.text.orEmpty(),
+                    act.submit
+                )
+                "fill_secret" -> AccessibilityScreenAgent.fillNodeWithSecretDetailed(
+                    applicationContext,
+                    act.nodeId ?: -1,
+                    act.secretId.orEmpty(),
+                    act.field.orEmpty(),
+                    act.submit
+                )
+                "scroll" -> AccessibilityScreenAgent.scrollScreenDetailed(applicationContext, act.direction ?: "down")
+                "scroll_to_text" -> {
+                    val t0 = System.currentTimeMillis()
+                    val h0 = AccessibilityScreenAgent.quickScreenHash(applicationContext)
+                    val ok = AccessibilityScreenAgent.scrollUntilText(
+                        applicationContext,
+                        act.text.orEmpty(),
+                        act.direction ?: "down"
+                    )
+                    val h1 = AccessibilityScreenAgent.quickScreenHash(applicationContext)
+                    ActionExecResult(
+                        ok = ok,
+                        method = "SCROLL_TO_TEXT",
+                        reasonCode = if (ok) "OK" else "TEXT_NOT_FOUND",
+                        details = "target=\"${act.text.orEmpty().take(40)}\"",
+                        screenHashBefore = h0,
+                        screenHashAfter = h1,
+                        screenChanged = h0 != h1,
+                        durationMs = System.currentTimeMillis() - t0
+                    )
+                }
+                "press_back" -> {
+                    val t0 = System.currentTimeMillis()
+                    val h0 = AccessibilityScreenAgent.quickScreenHash(applicationContext)
+                    val ok = AccessibilityScreenAgent.pressBack()
+                    delay(280L)
+                    val h1 = AccessibilityScreenAgent.quickScreenHash(applicationContext)
+                    ActionExecResult(
+                        ok = ok,
+                        method = "GLOBAL_BACK",
+                        reasonCode = if (ok) "OK" else "BACK_FAILED",
+                        screenHashBefore = h0,
+                        screenHashAfter = h1,
+                        screenChanged = h0 != h1,
+                        durationMs = System.currentTimeMillis() - t0
+                    )
+                }
+                "open_url" -> {
+                    val t0 = System.currentTimeMillis()
+                    val ok = act.url?.let { AccessibilityScreenAgent.openUrlInBrowser(applicationContext, it) } ?: false
+                    ActionExecResult(
+                        ok = ok,
+                        method = "OPEN_URL",
+                        reasonCode = if (ok) "OK" else "INVALID_OR_FAILED_URL",
+                        details = act.url.orEmpty().take(90),
+                        durationMs = System.currentTimeMillis() - t0
+                    )
+                }
+                "recheck" -> ActionExecResult(
+                    ok = true,
+                    method = "RECHECK",
+                    reasonCode = "OK",
+                    details = "Will re-read fresh screen state on next step"
+                )
+                "save_memory" -> {
+                    val k = act.memoryKey?.ifBlank { act.label } ?: "معلومة"
+                    val v = act.text.orEmpty()
+                    val ok = if (v.isNotBlank()) {
+                        memoryUpdates[k] = v
+                        true
+                    } else false
+                    ActionExecResult(
+                        ok = ok,

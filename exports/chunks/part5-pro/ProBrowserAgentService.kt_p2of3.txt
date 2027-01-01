@@ -1,0 +1,349 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/pro/browser/ProBrowserAgentService.kt
+// Chunk: 2/3 | Lines: 500-845 (of 1104)
+
+                        ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "⚠ خطأ بالخطوة $step: $err"))
+                        ProBrowserManager.updateAgentState {
+                            it.copy(status = BrowserAgentRunStatus.FAILED, statusMessage = "توقف: $err")
+                        }
+                        sendCompletionAlert("⚠ توقف المتصفح الذكي", "تعذر إكمال المهمة في الخطوة $step: ${err.take(120)}")
+                        finalStatus = "API_ERROR"
+                        finalSummary = err
+                        break
+                    }
+
+                    ProBrowserTraceRecorder.recordStepMeta(
+                        context = applicationContext,
+                        runId = runId,
+                        step = step,
+                        tabId = dom.tabId,
+                        url = dom.url,
+                        title = dom.title,
+                        domScanMs = dom.scanDurationMs,
+                        aiLatencyMs = aiMs,
+                        elementCount = dom.elementCount,
+                        hasScreenshot = dom.screenshotBase64 != null,
+                        domHash = dom.domHash,
+                        modelUsed = aiResp.usedModel.ifBlank { preferredModel },
+                        consoleErrors = dom.consoleErrors,
+                        httpError = dom.httpError,
+                        replyText = aiResp.replyText,
+                        usedProvider = aiResp.usedProvider,
+                        usedKeyLabel = aiResp.usedKeyLabel,
+                        promptChars = aiResp.promptChars,
+                        screenshotKb = aiResp.screenshotKb,
+                        attempts = aiResp.attempts
+                    )
+
+                    if (aiResp.quotaNotices.isNotEmpty()) {
+                        quotaIssues.addAll(aiResp.quotaNotices.distinct().take(3).map { "S$step: $it" })
+                        ProBrowserManager.appendChat(
+                            BrowserChatEntry(
+                                role = "system",
+                                text = aiResp.quotaNotices.distinct().take(3).joinToString("\n"),
+                                stepIndex = step
+                            )
+                        )
+                    }
+
+                    val rawActions = aiResp.actions
+                    // Hard safety guard: if user explicitly requested inspect-only / no-execution, block all actions and answer immediately!
+                    if (inspectOnly) {
+                        val reply = aiResp.replyText.ifBlank { "قرأت الصفحة الحالية: ${dom.title} (${dom.url}). أخبرني ماذا تريدني أن أفعل فيها." }
+                        ProBrowserManager.appendChat(BrowserChatEntry(role = "assistant", text = reply, stepIndex = step))
+                        ProBrowserManager.updateAgentState {
+                            it.copy(status = BrowserAgentRunStatus.COMPLETED, statusMessage = "✅ تم الفحص والشرح بدون تنفيذ")
+                        }
+                        sendCompletionAlert("✅ شرح الصفحة جاهز", reply.take(140))
+                        finalStatus = "COMPLETED"
+                        finalSummary = reply
+                        break
+                    }
+
+                    val actions = rawActions
+                    if (actions.isEmpty()) {
+                        val reply = aiResp.replyText.ifBlank { "اكتملت المهمة في المتصفح الذكي." }
+                        ProBrowserManager.appendChat(BrowserChatEntry(role = "assistant", text = reply, stepIndex = step))
+                        ProBrowserManager.updateAgentState {
+                            it.copy(status = BrowserAgentRunStatus.COMPLETED, statusMessage = "✅ مكتمل: ${reply.take(60)}")
+                        }
+                        sendCompletionAlert("✅ اكتملت المهمة في متصفح نَسَق دِك!", reply)
+                        finalStatus = "COMPLETED"
+                        finalSummary = reply
+                        break
+                    }
+
+                    val logs = mutableListOf<String>()
+                    var stopNow = false
+                    var pausedForHelp = false
+
+                    for (act in actions) {
+                        val aType = act.type.lowercase().trim()
+                        if (aType == "done") {
+                            val copilotDoneWithoutRead = (aiResp.replyText + " " + act.text.orEmpty()).let {
+                                it.contains("كوبايليت") || it.contains("copilot", ignoreCase = true)
+                            } && totalWaitCount >= 3
+                            // Hard anti-hallucination guard: never allow claiming completion right after repeated failed fills or passive wait loops!
+                            if (consecutiveFillErrors >= 2 || copilotDoneWithoutRead || (lastRealDomActionFailed && !hadRealDomSuccessAfterFail && failureEvents.isNotEmpty())) {
+                                val failHint = when {
+                                    copilotDoneWithoutRead -> "انتظرت جلسة Copilot ($totalWaitCount مرة) دون قراءة الملفات مباشرة"
+                                    else -> failureEvents.takeLast(2).joinToString(" | ").ifBlank { "فشل الإدخال/النقر" }
+                                }
+                                ProContextDriftInspector.recordEvent(
+                                    applicationContext, "UNVERIFIED_DONE", "ERROR", dom.url, goal,
+                                    "تم منع إعلان النجاح غير المُثبت: $failHint"
+                                )
+                                val honestMsg = "⚠ تعذر إكمال المهمة فعلياً — تم منع الإعلان غير المثبت عن النجاح ($failHint). يرجى فتح الصفحة أو توجيه الوكيل لقراءة الملفات مباشرة."
+                                ProBrowserTraceRecorder.recordNotice(applicationContext, runId, step, "HALLUCINATED_DONE_BLOCKED", failHint)
+                                ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = honestMsg, stepIndex = step))
+                                ProBrowserManager.updateAgentState {
+                                    it.copy(
+                                        status = BrowserAgentRunStatus.PAUSED_USER_HELP,
+                                        statusMessage = "توقف: لم تكتمل المهمة فعلياً",
+                                        pauseReason = honestMsg
+                                    )
+                                }
+                                sendCompletionAlert("⚠ لم تكتمل المهمة في متصفح نَسَق دِك", honestMsg)
+                                finalStatus = "PAUSED_USER_HELP"
+                                finalSummary = honestMsg
+                                pausedForHelp = true
+                                stopNow = true
+                                break
+                            }
+                            val summary = act.text?.takeIf { it.isNotBlank() } ?: aiResp.replyText.ifBlank { "تم تنفيذ كامل المهمة بنجاح." }
+                            ProBrowserTraceRecorder.recordAction(
+                                applicationContext, runId, step, "done", act.label.ifBlank { "إنهاء المهمة" },
+                                true, "OK", "DONE", 0L, dom.domHash, dom.domHash, details = summary
+                            )
+                            logs.add("✓ تم الإنجاز")
+                            ProBrowserManager.appendChat(
+                                BrowserChatEntry(role = "assistant", text = summary, stepIndex = step, executionLog = logs.joinToString(" | "))
+                            )
+                            ProBrowserManager.updateAgentState {
+                                it.copy(status = BrowserAgentRunStatus.COMPLETED, statusMessage = "✅ مكتمل")
+                            }
+                            sendCompletionAlert("✅ اكتملت المهمة في متصفح نَسَق دِك!", summary)
+                            finalStatus = "COMPLETED"
+                            finalSummary = summary
+                            stopNow = true
+                            break
+                        }
+                        if (aType == "need_user_help") {
+                            val reason = act.text?.takeIf { it.isNotBlank() } ?: act.label.ifBlank { "الموقع يتطلب تدخلك اليدوي." }
+                            ProBrowserTraceRecorder.recordNotice(applicationContext, runId, step, "USER_HELP", reason)
+                            ProBrowserManager.appendChat(
+                                BrowserChatEntry(role = "system", text = "⏸ $reason", stepIndex = step)
+                            )
+                            ProBrowserManager.updateAgentState {
+                                it.copy(
+                                    status = BrowserAgentRunStatus.PAUSED_USER_HELP,
+                                    statusMessage = "ينتظر تدخلك",
+                                    pauseReason = reason
+                                )
+                            }
+                            sendCompletionAlert("⏸ متصفح نَسَق دِك ينتظر تدخلك", reason)
+                            finalStatus = "PAUSED_USER_HELP"
+                            finalSummary = reason
+                            pausedForHelp = true
+                            stopNow = true
+                            break
+                        }
+
+                        updateProgressNotification(step, maxSteps, act.label.ifBlank { act.type })
+
+                        // Hard Repo-Duplication Guard: block creating a NEW GitHub repo when an existing linked repo is already in session
+                        if (aType in setOf("navigate_url", "open_tab", "click")) {
+                            val (risky, riskReason) = ProContextDriftInspector.isNewRepoCreationRisk(
+                                applicationContext, goal, act.url.orEmpty(), act.label
+                            )
+                            if (risky) {
+                                ProContextDriftInspector.recordEvent(
+                                    applicationContext, "REPO_DUPLICATION_RISK", "ERROR", dom.url, goal,
+                                    riskReason ?: "محاولة إنشاء مستودع جديد مع وجود مستودع مرتبط"
+                                )
+                                val blockMsg = "⛔ تم منع إنشاء مستودع GitHub جديد: ${riskReason.orEmpty()}. استمر داخل المستودع المرتبط أو اطلب صراحةً «أنشئ مستودعاً جديداً»."
+                                ProBrowserTraceRecorder.recordAction(
+                                    applicationContext, runId, step, aType, act.label.ifBlank { act.url.orEmpty() },
+                                    false, "REPO_DUPLICATION_BLOCKED", "GUARD", 0L, dom.domHash, dom.domHash,
+                                    details = riskReason.orEmpty()
+                                )
+                                logs.add(blockMsg)
+                                ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "⏸ $blockMsg", stepIndex = step))
+                                ProBrowserManager.updateAgentState {
+                                    it.copy(
+                                        status = BrowserAgentRunStatus.PAUSED_USER_HELP,
+                                        statusMessage = "مُنع إنشاء مستودع جديد مكرر",
+                                        pauseReason = blockMsg
+                                    )
+                                }
+                                sendCompletionAlert("⛔ حارس منع تكرار المستودع", blockMsg)
+                                finalStatus = "PAUSED_USER_HELP"
+                                finalSummary = blockMsg
+                                pausedForHelp = true
+                                stopNow = true
+                                break
+                            }
+                        }
+
+                        // Hard Copilot-delegation & excessive wait_ms circuit breaker (stops 24x wait loops like B-26070f!)
+                        if (aType == "wait_ms") {
+                            consecutiveWaitStreak++
+                            totalWaitCount++
+                            val waitingForCopilot = (act.label + " " + aiResp.replyText).let {
+                                it.contains("كوبايليت") || it.contains("copilot", ignoreCase = true)
+                            }
+                            if (waitingForCopilot && !copilotDelegationWarned) {
+                                copilotDelegationWarned = true
+                                ProContextDriftInspector.recordEvent(
+                                    applicationContext, "COPILOT_DELEGATION", "WARN", dom.url, goal,
+                                    "حاول الوكيل انتظار GitHub Copilot بدلاً من قراءة الملفات مباشرة من DOM."
+                                )
+                            }
+                            if (consecutiveWaitStreak >= 3 || (waitingForCopilot && consecutiveWaitStreak >= 2)) {
+                                ProContextDriftInspector.recordEvent(
+                                    applicationContext, "EXCESSIVE_WAIT_LOOP", "ERROR", dom.url, goal,
+                                    "تكرّر الانتظار wait_ms $consecutiveWaitStreak مرات متتالية (الإجمالي=$totalWaitCount) دون تقدم."
+                                )
+                                val waitStopMsg = if (waitingForCopilot) {
+                                    "⛔ تم إيقاف انتظار GitHub Copilot — يجب قراءة ملفات المستودع مباشرة من روابط الملفات وليس انتظار مساعد ذكاء خارجي. وجّه الوكيل لفتح الملف المطلوب مباشرة."
+                                } else {
+                                    "⛔ تم إيقاف حلقة الانتظار المتكرر (wait_ms × $consecutiveWaitStreak) لأن الصفحة لم تتغير. راجع التبويب الحالي أو أعطِ توجيهاً مباشراً."
+                                }
+                                ProBrowserTraceRecorder.recordAction(
+                                    applicationContext, runId, step, "wait_ms", act.label.ifBlank { "wait_ms" },
+                                    false, "WAIT_LOOP_BLOCKED", "BREAKER", 0L, dom.domHash, dom.domHash,
+                                    details = "streak=$consecutiveWaitStreak total=$totalWaitCount copilot=$waitingForCopilot"
+                                )
+                                logs.add(waitStopMsg)
+                                ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "⏸ $waitStopMsg", stepIndex = step))
+                                ProBrowserManager.updateAgentState {
+                                    it.copy(
+                                        status = BrowserAgentRunStatus.PAUSED_USER_HELP,
+                                        statusMessage = "توقف: حلقة انتظار متكرر",
+                                        pauseReason = waitStopMsg
+                                    )
+                                }
+                                sendCompletionAlert("⏸ أُوقفت حلقة الانتظار المتكرر", waitStopMsg)
+                                finalStatus = "PAUSED_USER_HELP"
+                                finalSummary = waitStopMsg
+                                pausedForHelp = true
+                                stopNow = true
+                                break
+                            }
+                        } else if (aType != "save_memory") {
+                            consecutiveWaitStreak = 0
+                        }
+
+                        // Hard anti-scroll-loop breaker: if scrolling same direction stayed stuck twice, jump to top and warn model
+                        var effectiveAct = act
+                        var loopJumpNote = ""
+                        if (aType == "scroll") {
+                            val reqDir = (act.direction ?: "down").lowercase().trim()
+                            if (reqDir == lastScrollDir && unchangedScrollStreak >= 2) {
+                                effectiveAct = act.copy(direction = "top", label = "كسر حلقة التمرير والرجوع لأعلى الصفحة")
+                                unchangedScrollStreak = 0
+                                lastScrollDir = "top"
+                                loopJumpNote = " [كُسر تكرار التمرير: رجع لأعلى الصفحة لأنك وصلت للنهاية — ابحث عن الزر في الأعلى أو انقره بالاسم!]"
+                            } else {
+                                lastScrollDir = reqDir
+                            }
+                        } else if (aType != "wait_ms") {
+                            unchangedScrollStreak = 0
+                            lastScrollDir = ""
+                        }
+
+                        // Hard anti-tab-ping-pong circuit breaker (stops GitHub <-> Render infinite loop)
+                        if (aType == "switch_tab") {
+                            val targetId = act.tabId.orEmpty().trim()
+                            val projected = recentTabSwitches.toMutableList().apply {
+                                if (targetId.isNotBlank()) add(targetId)
+                            }
+                            val tail4 = projected.takeLast(4)
+                            val oscillating = tail4.size == 4 && tail4.toSet().size == 2 &&
+                                tail4[0] == tail4[2] && tail4[1] == tail4[3]
+                            if (oscillating || blockedSwitchInRow >= 2) {
+                                blockedSwitchInRow++
+                                val blockMsg = "⛔ تم منع التبديل المتكرر للتبويب ($targetId) لكسر حلقة التنقل اللانهائية بين تبويبين! ابقَ في التبويب الحالي (${dom.tabId}) ونفّذ الإجراء مباشرة (Settings/Save/Deploy) أو استدعِ done/need_user_help."
+                                logs.add(blockMsg)
+                                ProBrowserTraceRecorder.recordAction(
+                                    applicationContext, runId, step, "switch_tab", act.label.ifBlank { targetId },
+                                    false, "TAB_PING_PONG_BLOCKED", "BREAKER", 0L, dom.domHash, dom.domHash,
+                                    details = targetId
+                                )
+                                TempDiagnosticsInspector.logWarn("PRO_BROWSER_ACT", "Blocked tab ping-pong S$step -> $targetId")
+                                if (blockedSwitchInRow >= 3) {
+                                    val helpMsg = "توقف المتصفح الذكي لتجنب حلقة تبديل متكررة بين تبويبين. راجع التبويب المفتوح حالياً وأعطني توجيهاً مباشراً لإكمال الخطوة."
+                                    ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "⏸ $helpMsg", stepIndex = step))
+                                    ProBrowserManager.updateAgentState {
+                                        it.copy(status = BrowserAgentRunStatus.PAUSED_USER_HELP, statusMessage = "توقف: حلقة تبديل تبويبات", pauseReason = helpMsg)
+                                    }
+                                    sendCompletionAlert("⏸ متصفح نَسَق دِك ينتظر توجيهك", helpMsg)
+                                    finalStatus = "PAUSED_USER_HELP"
+                                    finalSummary = helpMsg
+                                    pausedForHelp = true
+                                    stopNow = true
+                                }
+                                break
+                            }
+                            if (targetId.isNotBlank()) {
+                                recentTabSwitches.addLast(targetId)
+                                while (recentTabSwitches.size > 6) recentTabSwitches.removeFirst()
+                            }
+                        } else if (aType !in setOf("wait_ms", "save_memory")) {
+                            blockedSwitchInRow = 0
+                        }
+
+                        // Hard anti-repeat-click circuit breaker (stops Run x6 / close x3 / GitHub blob re-click loops!)
+                        val curBlobFile = if (dom.url.contains("github.com/") && dom.url.contains("/blob/")) {
+                            dom.url.substringBefore('?').substringBefore('#').substringAfterLast('/').lowercase()
+                        } else ""
+                        val clickingSameBlobFile = aType == "click" && curBlobFile.length >= 3 &&
+                            effectiveAct.label.lowercase().contains(curBlobFile)
+                        if (clickingSameBlobFile) {
+                            val note = "⛔ الملف «$curBlobFile» مفتوح حالياً بالفعل! اقرأ محتواه من VISIBLE_PAGE_TEXT أو انتقل لإجراء آخر ولا تضغط عليه مجدداً."
+                            logs.add(note)
+                            ProBrowserTraceRecorder.recordAction(
+                                applicationContext, runId, step, "click", effectiveAct.label.ifBlank { curBlobFile },
+                                false, "ALREADY_ON_FILE_BLOCKED", "BREAKER", 0L, dom.domHash, dom.domHash,
+                                details = dom.url
+                            )
+                            break
+                        }
+
+                        val currentActionSig = if (aType == "click") {
+                            "click:${effectiveAct.elId ?: -1}:${effectiveAct.label.trim().lowercase().take(28)}"
+                        } else {
+                            ""
+                        }
+                        if (currentActionSig.isNotBlank() && currentActionSig == lastActionSig) {
+                            repeatedActionStreak++
+                            if (repeatedActionStreak >= 3) {
+                                val repMsg = "⛔ تم إيقاف تكرار نفس النقرة (${effectiveAct.label.ifBlank { aType }}) ${repeatedActionStreak} مرات متتالية بدون تقدم! إذا ظهرت نافذة ترقية مدفوعة أو زر معطّل، افتح المتصفح للتدخل يدوياً أو وجّه الوكيل لطريقة بديلة."
+                                logs.add(repMsg)
+                                ProBrowserTraceRecorder.recordAction(
+                                    applicationContext, runId, step, effectiveAct.type, effectiveAct.label.ifBlank { aType },
+                                    false, "REPEAT_CLICK_BLOCKED", "BREAKER", 0L, dom.domHash, dom.domHash,
+                                    details = currentActionSig
+                                )
+                                ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "⏸ $repMsg", stepIndex = step))
+                                ProBrowserManager.updateAgentState {
+                                    it.copy(
+                                        status = BrowserAgentRunStatus.PAUSED_USER_HELP,
+                                        statusMessage = "توقف: تكرار نقرة بدون تقدم",
+                                        pauseReason = repMsg
+                                    )
+                                }
+                                sendCompletionAlert("⏸ متصفح نَسَق دِك أوقف تكرار النقرة", repMsg)
+                                finalStatus = "PAUSED_USER_HELP"
+                                finalSummary = repMsg
+                                pausedForHelp = true
+                                stopNow = true
+                                break
+                            }
+                        } else if (currentActionSig.isNotBlank()) {
+                            lastActionSig = currentActionSig
+                            repeatedActionStreak = 1
+                        } else if (aType !in setOf("wait_ms", "save_memory")) {
+                            lastActionSig = ""
+                            repeatedActionStreak = 0
+                        }
+

@@ -1,0 +1,323 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/SourceStudyScreen.kt
+// Chunk: 3/3 | Lines: 976-1295 (of 1295)
+
+                                            .fillMaxWidth()
+                                            .background(NasaqSurface)
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            file.path,
+                                            color = NasaqGold,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = {
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cm.setPrimaryClip(ClipData.newPlainText(file.path, file.content))
+                                                statusMessage = "تم نسخ محتوى ${file.path} للحافظة."
+                                                isBinaryWarning = false
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Default.ContentCopy, "نسخ", tint = NasaqTeal, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .verticalScroll(rememberScrollState())
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(10.dp)
+                                    ) {
+                                        Text(
+                                            numbered,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            lineHeight = 16.sp,
+                                            color = Color(0xFFD6E4F0)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                2 -> {
+                    if (!hasApiKey) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF33260F)),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                "للسؤال بالذكاء الاصطناعي، أضف مفتاح API الخاص بك (Gemini / OpenAI / DeepSeek / Groq) داخل شاشة «الذكي Pro» أولاً. التصفح والبحث والملخص تعمل محلياً بدون مفتاح.",
+                                color = Color(0xFFFDE68A),
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "اشرح معمارية المشروع وأهم ملفاته",
+                            "ما دور كل صلاحية ومكتبة هنا؟",
+                            "كيف أبني ميزة مشابهة بطريقة نظيفة؟"
+                        ).forEach { quick ->
+                            AssistChip(
+                                onClick = { askAiStudy(quick) },
+                                label = { Text(quick, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (chatMessages.isEmpty()) {
+                            item {
+                                Text(
+                                    "اسأل أي سؤال حول الأكواد المستوردة وسيرسل التطبيق ملخص الملفات وأكثر المقاطع صلة إلى مفتاح الذكاء الخاص بك لشرحها لك خطوة بخطوة.",
+                                    color = NasaqMuted,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(vertical = 12.dp)
+                                )
+                            }
+                        }
+                        items(chatMessages) { msg ->
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (msg.isUser) Color(0xFF132D36) else NasaqSurface
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            if (msg.isUser) "أنت" else "مدرّس الأكواد الذكي",
+                                            color = if (msg.isUser) NasaqTeal else NasaqGold,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        if (!msg.isUser) {
+                                            IconButton(
+                                                onClick = {
+                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                    cm.setPrimaryClip(ClipData.newPlainText("AI Study Reply", msg.text))
+                                                    statusMessage = "تم نسخ شرح الذكاء للحافظة."
+                                                    isBinaryWarning = false
+                                                },
+                                                modifier = Modifier.size(24.dp)
+                                            ) {
+                                                Icon(Icons.Default.ContentCopy, "نسخ", tint = NasaqMuted, modifier = Modifier.size(14.dp))
+                                            }
+                                        }
+                                    }
+                                    Text(msg.text, color = Color(0xFFE2E8F0), fontSize = 12.sp, lineHeight = 18.sp)
+                                    if (msg.meta.isNotBlank()) {
+                                        Text(msg.meta, color = NasaqMuted, fontSize = 10.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = questionText,
+                            onValueChange = { questionText = it },
+                            label = { Text("اكتب سؤالك للتعلّم من الكود...") },
+                            modifier = Modifier.weight(1f),
+                            maxLines = 3
+                        )
+                        Button(
+                            enabled = !isAskingAi && questionText.isNotBlank(),
+                            onClick = { askAiStudy(questionText) },
+                            colors = ButtonDefaults.buttonColors(containerColor = NasaqTeal, contentColor = Color(0xFF041311))
+                        ) {
+                            if (isAskingAi) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF041311))
+                            } else {
+                                Icon(Icons.Default.Send, contentDescription = "إرسال", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+
+                3 -> {
+                    val accepted = auditEntries.count { it.status == "ACCEPTED" }
+                    val rejectedBin = auditEntries.count { it.status == "REJECTED_BINARY" }
+                    val skippedOther = auditEntries.size - accepted - rejectedBin
+                    val reportText = remember(auditEntries, lastImportLabel, statusMessage) {
+                        buildString {
+                            appendLine("=== تقرير فاحص مستكشف الأكواد المفتوحة (NasaqDeck) ===")
+                            appendLine("المصدر: ${lastImportLabel.ifBlank { "غير محدد" }}")
+                            appendLine("مقبول (نصي): $accepted | مرفوض (ثنائي APK/DEX/JAR/SO): $rejectedBin | متخطى/أخطاء: $skippedOther")
+                            appendLine("الحدود الآمنة: maxFiles=${SourceStudyGuard.MAX_FILES}, maxFileBytes=${SourceStudyGuard.MAX_FILE_BYTES}, maxTotalBytes=${SourceStudyGuard.MAX_TOTAL_BYTES}")
+                            appendLine("الحالة الأخيرة: ${statusMessage.orEmpty()}")
+                            appendLine("--- تفاصيل كل ملف ---")
+                            auditEntries.take(80).forEach { e ->
+                                appendLine("[${e.status}] ${e.path} (${e.sizeBytes}B) — ${e.reason}")
+                            }
+                        }
+                    }
+
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = NasaqSurface),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("فاحص أسباب القبول والرفض", fontWeight = FontWeight.Bold, color = NasaqGold, fontSize = 13.sp)
+                                OutlinedButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("SourceStudy Report", reportText))
+                                        statusMessage = "تم نسخ تقرير الفاحص للحافظة ✓"
+                                        isBinaryWarning = false
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(14.dp), tint = NasaqTeal)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("نسخ التقرير", fontSize = 11.sp, color = NasaqTeal)
+                                }
+                            }
+                            Text(
+                                "مقبول: $accepted • مرفوض (ثنائي/مجمّع): $rejectedBin • متخطى/أخطاء: $skippedOther",
+                                fontSize = 11.sp,
+                                color = Color(0xFFCBD5E1)
+                            )
+                            Text(
+                                "تنبيه واضح: هذه الشاشة تفحص الملفات المصدرية النصية فقط (.kt, .java, .xml, .gradle, .ts, .json) أو أرشيف ZIP مصدري (مثل تنزيل GitHub Source ZIP). يتم رفض ملفات APK / DEX / SO / JAR / AAB المجمّعة عمداً.",
+                                fontSize = 10.sp,
+                                color = NasaqMuted,
+                                lineHeight = 15.sp
+                            )
+                        }
+                    }
+
+                    if (auditEntries.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            Text("استورد ملف ZIP أو ملفات نصية ليظهر تقرير الفحص التفصيلي هنا.", color = NasaqMuted, fontSize = 12.sp)
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(auditEntries) { entry ->
+                                val tint = when (entry.status) {
+                                    "ACCEPTED" -> Color(0xFF34D399)
+                                    "REJECTED_BINARY", "ERROR" -> Color(0xFFF87171)
+                                    else -> Color(0xFFFBBF24)
+                                }
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                entry.status,
+                                                color = tint,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                            if (entry.sizeBytes > 0L) {
+                                                Text("${entry.sizeBytes} B", color = NasaqMuted, fontSize = 10.sp)
+                                            }
+                                        }
+                                        Text(entry.path, color = Color(0xFFE2E8F0), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                        Text(entry.reason, color = NasaqMuted, fontSize = 10.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyStudyPlaceholder() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 32.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Default.Code, null, tint = NasaqTeal.copy(alpha = 0.7f), modifier = Modifier.size(44.dp))
+            Text("لا يوجد مشروع مستورد حالياً", fontWeight = FontWeight.Bold, color = Color(0xFFE2E8F0))
+            Text(
+                "اختر ملف ZIP مصدري (من GitHub مثلاً) أو ملفات نصية (.kt, .java, .xml, .gradle, .ts) للبدء بتحليل البنية والتعلّم منها.",
+                color = NasaqMuted,
+                fontSize = 12.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun SummaryCard(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
+    itemsList: List<String>
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = NasaqSurface),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(title, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFFF1F5F9))
+            }
+            itemsList.forEach { line ->
+                Text(
+                    "• $line",
+                    fontSize = 11.sp,
+                    color = Color(0xFFCBD5E1),
+                    fontFamily = if (line.contains(".") || line.contains(":")) FontFamily.Monospace else FontFamily.Default
+                )
+            }
+        }
+    }
+}
+

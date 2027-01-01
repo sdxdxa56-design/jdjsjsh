@@ -1,0 +1,553 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/pro/browser/ProBrowserManager.kt
+// Chunk: 2/3 | Lines: 657-1206 (of 1528)
+
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                tab.info = tab.info.copy(
+                    progress = newProgress,
+                    isLoading = newProgress in 1..99,
+                    canGoBack = view?.canGoBack() ?: false,
+                    canGoForward = view?.canGoForward() ?: false
+                )
+                emitTabs()
+            }
+
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                if (!title.isNullOrBlank()) {
+                    tab.info = tab.info.copy(title = title)
+                    emitTabs()
+                }
+            }
+
+            override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    val err = cm.message()?.take(180).orEmpty()
+                    if (err.isNotBlank()) {
+                        tab.consoleErrors.add(err)
+                        if (tab.consoleErrors.size > 20) tab.consoleErrors.removeAt(0)
+                        tab.info = tab.info.copy(consoleErrorCount = tab.consoleErrors.size)
+                        emitTabs()
+                    }
+                }
+                return super.onConsoleMessage(cm)
+            }
+
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                val newTabId = createTab(ctx, "about:blank", switchTo = true, desktopMode = tab.info.desktopMode)
+                val newWv = tabsMap[newTabId]?.webView ?: return false
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                transport.webView = newWv
+                resultMsg.sendToTarget()
+                return true
+            }
+        }
+    }
+
+    private val translationCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun translateTabToArabic(tabId: String, onStatus: ((String) -> Unit)? = null) {
+        val tab = tabsMap[tabId] ?: return
+        val cur = tab.info.url.trim()
+        if (cur.isBlank() || cur == "about:blank") return
+
+        // Toggle back to original text instantly without reloading
+        if (tab.info.isTranslated) {
+            tab.webView.evaluateJavascript(ProBrowserDomScript.RESTORE_TRANSLATIONS_JS, null)
+            tab.info = tab.info.copy(isTranslated = false)
+            emitTabs()
+            onStatus?.invoke("تمت استعادة النص الأصلي بدون إعادة تحميل")
+            return
+        }
+
+        // Legacy fallback if user manually navigated to translate.google.com
+        val parsed = runCatching { android.net.Uri.parse(cur) }.getOrNull()
+        val host = parsed?.host.orEmpty().lowercase()
+        if (host.contains("translate.google.") || host.endsWith(".translate.goog")) {
+            val origParam = parsed?.getQueryParameter("u")
+            if (!origParam.isNullOrBlank()) {
+                navigate(tabId, origParam)
+                return
+            }
+        }
+
+        // True live in-place DOM translation (parallel + cached + exact array mapping, ZERO page reload!)
+        tab.webView.evaluateJavascript(ProBrowserDomScript.COLLECT_TRANSLATE_NODES_JS) { raw ->
+            val clean = unquoteJsString(raw)
+            val obj = runCatching { JSONObject(clean) }.getOrNull()
+            if (obj == null) {
+                onStatus?.invoke("تعذر قراءة نصوص الصفحة للترجمة")
+                return@evaluateJavascript
+            }
+            if (obj.optBoolean("alreadyTranslated", false)) {
+                tab.webView.evaluateJavascript(ProBrowserDomScript.RESTORE_TRANSLATIONS_JS, null)
+                tab.info = tab.info.copy(isTranslated = false)
+                emitTabs()
+                onStatus?.invoke("تمت استعادة النص الأصلي")
+                return@evaluateJavascript
+            }
+            val arr = obj.optJSONArray("texts")
+            if (arr == null || arr.length() == 0) {
+                onStatus?.invoke("لا توجد نصوص أجنبية جديدة لترجمتها في هذه الصفحة")
+                return@evaluateJavascript
+            }
+            val originals = (0 until arr.length()).map { arr.optString(it, "") }
+            val startMs = System.currentTimeMillis()
+            onStatus?.invoke("جاري ترجمة ${originals.size} نص بالتوازي...")
+
+            CoroutineScope(Dispatchers.IO).launch {
+                val (translated, changedCount) = translateBatchInPlace(originals)
+                val outArr = JSONArray()
+                translated.forEach { outArr.put(it) }
+                val elapsedMs = System.currentTimeMillis() - startMs
+                withContext(Dispatchers.Main) {
+                    val liveTab = tabsMap[tabId] ?: return@withContext
+                    if (changedCount == 0) {
+                        onStatus?.invoke("تعذر الوصول لخدمة الترجمة الآن — تحقق من الإنترنت وأعد المحاولة")
+                        return@withContext
+                    }
+                    liveTab.webView.evaluateJavascript(
+                        ProBrowserDomScript.applyTranslationsJs(outArr.toString())
+                    ) {
+                        liveTab.info = liveTab.info.copy(isTranslated = true)
+                        emitTabs()
+                        onStatus?.invoke("تمت ترجمة $changedCount عنصر للعربية (${elapsedMs}ms) ✓")
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun translateBatchInPlace(texts: List<String>): Pair<List<String>, Int> = withContext(Dispatchers.IO) {
+        val result = texts.toMutableList()
+        val missingIndices = mutableListOf<Int>()
+        var changedCount = 0
+
+        for (i in texts.indices) {
+            val key = texts[i].trim()
+            val cached = translationCache[key]
+            if (cached != null) {
+                result[i] = cached
+                if (cached != texts[i]) changedCount++
+            } else if (key.length >= 2) {
+                missingIndices.add(i)
+            }
+        }
+        if (missingIndices.isEmpty()) return@withContext result to changedCount
+
+        // Deduplicate unique strings to minimize network calls
+        val uniqueStrings = missingIndices.map { texts[it].trim() }.distinct()
+        val chunks = mutableListOf<List<String>>()
+        var cur = mutableListOf<String>()
+        var curChars = 0
+        for (s in uniqueStrings) {
+            if (cur.isNotEmpty() && (cur.size >= 25 || curChars + s.length > 2200)) {
+                chunks.add(cur)
+                cur = mutableListOf()
+                curChars = 0
+            }
+            cur.add(s)
+            curChars += s.length + 12
+        }
+        if (cur.isNotEmpty()) chunks.add(cur)
+
+        val sem = Semaphore(4)
+        val translatedMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+        chunks.map { batch ->
+            async(Dispatchers.IO) {
+                sem.withPermit {
+                    val out = requestGoogleArrayTranslatePost(batch) ?: requestGoogleSingleFallbackPost(batch)
+                    if (out != null && out.size == batch.size) {
+                        for (k in batch.indices) {
+                            val v = out[k].trim()
+                            if (v.isNotBlank()) {
+                                translatedMap[batch[k]] = v
+                                translationCache[batch[k]] = v
+                            }
+                        }
+                    }
+                }
+            }
+        }.awaitAll()
+
+        for (idx in missingIndices) {
+            val key = texts[idx].trim()
+            val t = translatedMap[key]
+            if (t != null && t.isNotBlank()) {
+                result[idx] = t
+                if (t != texts[idx]) changedCount++
+            }
+        }
+        result to changedCount
+    }
+
+    private fun requestGoogleArrayTranslatePost(batch: List<String>): List<String>? {
+        return try {
+            val formBody = batch.joinToString("&") {
+                "q=" + java.net.URLEncoder.encode(it, "UTF-8")
+            }
+            val url = java.net.URL("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=ar")
+            val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 5_000
+                readTimeout = 7_000
+                doOutput = true
+                useCaches = false
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+            }
+            conn.outputStream.use { it.write(formBody.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            conn.disconnect()
+            if (code !in 200..299 || body.isBlank()) return null
+
+            val root = JSONArray(body)
+            if (root.length() != batch.size) return null
+            val out = ArrayList<String>(batch.size)
+            for (i in 0 until root.length()) {
+                val item = root.opt(i)
+                val value: String = when (item) {
+                    is JSONArray -> item.optString(0, batch[i])
+                    is String -> item
+                    else -> batch[i]
+                }
+                out.add(value)
+            }
+            out
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun requestGoogleSingleFallbackPost(batch: List<String>): List<String>? {
+        return try {
+            val delim = "\n[[9091]]\n"
+            val joined = batch.joinToString(delim)
+            val formBody = "q=" + java.net.URLEncoder.encode(joined, "UTF-8")
+            val url = java.net.URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ar&dt=t")
+            val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 5_000
+                readTimeout = 7_000
+                doOutput = true
+                useCaches = false
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+            }
+            conn.outputStream.use { it.write(formBody.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            conn.disconnect()
+            if (code !in 200..299 || body.isBlank()) return null
+
+            val root = JSONArray(body)
+            val segs = root.optJSONArray(0) ?: return null
+            val translatedJoined = buildString {
+                for (s in 0 until segs.length()) {
+                    append(segs.optJSONArray(s)?.optString(0).orEmpty())
+                }
+            }
+            val parts = translatedJoined.split(Regex("\\s*\\[\\[\\s*9091\\s*\\]\\]\\s*"))
+            if (parts.size == batch.size) parts else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun isTranslatedUrl(url: String): Boolean {
+        val l = url.lowercase()
+        return l.contains("translate.google.") || l.contains(".translate.goog")
+    }
+
+    // ---------- JS Bridge for Automatic Secret Capture ----------
+
+    private class VaultBridge(private val ctx: Context) {
+        @JavascriptInterface
+        fun onFormSecret(jsonStr: String) {
+            if (!ProSecretsVault.isAutoCaptureEnabled(ctx)) return
+            runCatching {
+                val o = JSONObject(jsonStr)
+                val host = o.optString("host", "").ifBlank { "browser" }
+                val url = o.optString("url", "")
+                val title = o.optString("title", host).take(48)
+                val email = o.optString("email", "")
+                val username = o.optString("username", "")
+                val password = o.optString("password", "")
+                val token = o.optString("token", "")
+                val saved = ProSecretsVault.mergeCapturedSecret(
+                    context = ctx,
+                    siteOrPackage = host,
+                    url = url,
+                    email = email,
+                    username = username,
+                    password = password,
+                    apiTokenOrKey = token,
+                    titleHint = if (token.isNotBlank() && password.isBlank()) "مفتاح ($host)" else title,
+                    category = if (token.isNotBlank() && password.isBlank()) SecretEntry.CATEGORY_API_KEY else SecretEntry.CATEGORY_ACCOUNT,
+                    autoCaptured = true
+                )
+                if (token.isNotBlank()) {
+                    val slot = ProSecretsVault.addCapturedApiKeyIfFull(ctx, token, host)
+                    if (slot != null) {
+                        TempDiagnosticsInspector.log("PRO_BROWSER_VAULT", "Auto-added AI key slot: ${slot.label} (${slot.provider})")
+                    }
+                }
+                if (saved != null) {
+                    TempDiagnosticsInspector.log("PRO_BROWSER_VAULT", "Auto-captured browser secret for $host")
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onCopiedKey(token: String, host: String, url: String) {
+            if (!ProSecretsVault.isAutoCaptureEnabled(ctx)) return
+            val clean = token.trim()
+            if (clean.isBlank() || ProSecretsVault.isMaskedApiKey(clean)) return
+            runCatching {
+                val safeHost = host.ifBlank { "browser" }
+                ProSecretsVault.mergeCapturedSecret(
+                    context = ctx,
+                    siteOrPackage = safeHost,
+                    url = url,
+                    apiTokenOrKey = clean,
+                    titleHint = "مفتاح API ($safeHost)",
+                    category = SecretEntry.CATEGORY_API_KEY,
+                    autoCaptured = true
+                )
+                val slot = ProSecretsVault.addCapturedApiKeyIfFull(ctx, clean, safeHost)
+                if (slot != null) {
+                    TempDiagnosticsInspector.log("PRO_BROWSER_VAULT", "Copied full AI key added as ${slot.label}")
+                }
+            }
+        }
+    }
+
+    // ---------- DOM Inspection & Screenshot (Works Foreground AND Background) ----------
+
+    private suspend fun evalJs(tabId: String, script: String, timeoutMs: Long = 5500L): String? {
+        return withTimeoutOrNull(timeoutMs) {
+            withContext(Dispatchers.Main) {
+                val wv = tabsMap[tabId]?.webView ?: return@withContext null
+                suspendCancellableCoroutine { cont ->
+                    wv.evaluateJavascript(script) { result ->
+                        if (cont.isActive) cont.resume(result)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun unquoteJsString(raw: String?): String {
+        if (raw.isNullOrBlank() || raw == "null") return ""
+        return runCatching {
+            if (raw.startsWith("\"")) JSONArray("[$raw]").getString(0) else raw
+        }.getOrDefault(raw)
+    }
+
+    suspend fun waitForLoadIdle(tabId: String, maxWaitMs: Long = 7000L) {
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < maxWaitMs) {
+            val loading = tabsMap[tabId]?.info?.isLoading == true
+            if (!loading) {
+                delay(280L)
+                break
+            }
+            delay(250L)
+        }
+    }
+
+    suspend fun captureDomSnapshot(tabId: String, includeScreenshot: Boolean = true): BrowserDomSnapshot {
+        val t0 = System.currentTimeMillis()
+        val tab = tabsMap[tabId] ?: tabsMap.values.firstOrNull()
+            ?: return BrowserDomSnapshot(
+                tabId = "",
+                url = "",
+                title = "",
+                readyState = "missing",
+                scrollY = 0,
+                scrollHeight = 0,
+                domHash = "",
+                hasCaptcha = false,
+                hasOtp = false,
+                consoleErrors = emptyList(),
+                httpError = "NO_TAB",
+                elementCount = 0,
+                formattedForAi = "(لا يوجد تبويب مفتوح)"
+            )
+
+        withContext(Dispatchers.Main) {
+            tab.webView.evaluateJavascript(ProBrowserDomScript.INSTALL_HOOKS_JS, null)
+        }
+        val raw = evalJs(tab.id, ProBrowserDomScript.SCAN_DOM_JS, timeoutMs = 6000L)
+        val unquoted = unquoteJsString(raw)
+        val scanMs = System.currentTimeMillis() - t0
+
+        val obj = runCatching { JSONObject(unquoted) }.getOrElse { JSONObject() }
+        val url = obj.optString("url", tab.info.url)
+        val title = obj.optString("title", tab.info.title)
+        val readyState = obj.optString("readyState", "unknown")
+        val scrollY = obj.optInt("scrollY", 0)
+        val scrollH = obj.optInt("scrollHeight", 0)
+        val atTop = obj.optBoolean("atTop", scrollY <= 24)
+        val atBottom = obj.optBoolean("atBottom", false)
+        var domHash = obj.optString("hash", "")
+        val hasCaptcha = obj.optBoolean("hasCaptcha", false)
+        val hasOtp = obj.optBoolean("hasOtp", false)
+        var visibleText = obj.optString("visibleText", "")
+
+        // Fallback for raw.githubusercontent.com / sandboxed plain-text pages where WebView CSP blocks JS execution
+        val isRawTextHost = url.contains("raw.githubusercontent.com", ignoreCase = true) ||
+            url.contains("gist.githubusercontent.com", ignoreCase = true)
+        var rawFallbackUsed = false
+        if (isRawTextHost && visibleText.isBlank()) {
+            val fetched = fetchPlainTextFallback(url)
+            if (fetched.isNotBlank()) {
+                visibleText = "[RAW_FILE_CONTENT]\n$fetched"
+                domHash = "raw_" + fetched.hashCode().toUInt().toString(16)
+                rawFallbackUsed = true
+            }
+        }
+
+        val jsErrorsArr = obj.optJSONArray("consoleErrors") ?: JSONArray()
+        val consoleErrors = buildList {
+            for (i in 0 until jsErrorsArr.length()) {
+                val e = jsErrorsArr.optString(i)
+                if (rawFallbackUsed && e.contains("Blocked script execution", ignoreCase = true)) continue
+                add(e)
+            }
+            tab.consoleErrors.takeLast(5).forEach {
+                if (rawFallbackUsed && it.contains("Blocked script execution", ignoreCase = true)) return@forEach
+                if (!contains(it)) add(it)
+            }
+        }
+
+        val elsArr = obj.optJSONArray("elements") ?: JSONArray()
+        val elsText = buildString {
+            for (i in 0 until elsArr.length()) {
+                val e = elsArr.optJSONObject(i) ?: continue
+                val flags = buildList {
+                    if (e.optBoolean("editable")) add("EDIT")
+                    if (e.optBoolean("disabled")) add("DISABLED")
+                    if (e.optBoolean("checked")) add("CHECKED")
+                    if (!e.optBoolean("inView", true)) add("OFFSCREEN")
+                }.joinToString(",")
+                val parts = buildList {
+                    add("#${e.optInt("id")}")
+                    add("<${e.optString("tag")}${if (e.optString("type").isNotBlank()) ":${e.optString("type")}" else ""}>")
+                    if (flags.isNotBlank()) add("[$flags]")
+                    if (e.optString("text").isNotBlank()) add("text=\"${e.optString("text")}\"")
+                    if (e.optString("nearLabel").isNotBlank()) add("near=\"${e.optString("nearLabel")}\"")
+                    if (e.optString("hint").isNotBlank()) add("hint=\"${e.optString("hint")}\"")
+                    if (e.optString("aria").isNotBlank() && e.optString("aria") != e.optString("nearLabel")) {
+                        add("aria=\"${e.optString("aria")}\"")
+                    }
+                    if (e.optString("name").isNotBlank()) add("name=\"${e.optString("name")}\"")
+                    if (e.optString("val").isNotBlank()) add("val=\"${e.optString("val")}\"")
+                    if (e.has("href")) add("href=\"${e.optString("href")}\"")
+                    if (e.has("opts")) add("opts=${e.optJSONArray("opts")}")
+                }
+                appendLine(parts.joinToString(" "))
+            }
+        }
+
+        val formatted = buildString {
+            val posTag = when {
+                atTop && atBottom -> " | pos=FULL_PAGE_VISIBLE"
+                atBottom -> " | pos=AT_BOTTOM (لا تمرّر للأسفل!)"
+                atTop -> " | pos=AT_TOP"
+                else -> ""
+            }
+            appendLine("ACTIVE_TAB: ${tab.id} | URL: $url | TITLE: $title | ready=$readyState | scroll=$scrollY/$scrollH$posTag | hash=$domHash")
+            if (hasCaptcha) appendLine("⚠ CAPTCHA_DETECTED: yes")
+            if (hasOtp) appendLine("⚠ OTP_2FA_DETECTED: yes")
+            if (!tab.info.lastHttpError.isNullOrBlank()) appendLine("⚠ HTTP_ERROR: ${tab.info.lastHttpError}")
+            if (consoleErrors.isNotEmpty()) appendLine("⚠ CONSOLE_ERRORS: ${consoleErrors.takeLast(4).joinToString(" | ")}")
+            appendLine("OPEN_TABS:")
+            appendLine(describeOpenTabsForAi())
+            appendLine()
+            appendLine("INTERACTIVE_ELEMENTS (${elsArr.length()}):")
+            appendLine(elsText.ifBlank { "(لا توجد عناصر تفاعلية واضحة — قد تكون الصفحة قيد التحميل أو فارغة)" })
+            appendLine("VISIBLE_PAGE_TEXT:")
+            val maxText = if (isRawTextHost || url.contains("/blob/")) 3_200 else 2_000
+            appendLine(visibleText.take(maxText))
+        }
+
+        val screenshot = if (includeScreenshot) captureTabBitmapBase64(tab.id) else null
+
+        return BrowserDomSnapshot(
+            tabId = tab.id,
+            url = url,
+            title = title,
+            readyState = readyState,
+            scrollY = scrollY,
+            scrollHeight = scrollH,
+            domHash = domHash,
+            hasCaptcha = hasCaptcha,
+            hasOtp = hasOtp,
+            consoleErrors = consoleErrors,
+            httpError = tab.info.lastHttpError,
+            elementCount = elsArr.length(),
+            formattedForAi = formatted,
+            screenshotBase64 = screenshot,
+            scanDurationMs = scanMs,
+            atTop = atTop,
+            atBottom = atBottom
+        )
+    }
+
+    private suspend fun fetchPlainTextFallback(targetUrl: String): String = withContext(Dispatchers.IO) {
+        if (!targetUrl.startsWith("https://")) return@withContext ""
+        runCatching {
+            val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4_000
+                readTimeout = 4_000
+                useCaches = false
+                setRequestProperty("Accept", "text/plain,*/*")
+            }
+            val code = conn.responseCode
+            val text = if (code in 200..299) {
+                conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    val buf = CharArray(3_400)
+                    val read = reader.read(buf)
+                    if (read > 0) String(buf, 0, read) else ""
+                }
+            } else ""
+            conn.disconnect()
+            text.trim()
+        }.getOrDefault("")
+    }
+
+    private suspend fun captureTabBitmapBase64(tabId: String): String? {
+        return withContext(Dispatchers.Main) {
+            val wv = tabsMap[tabId]?.webView ?: return@withContext null
+            val w = wv.width
+            val h = wv.height
+            if (w < 80 || h < 80) return@withContext null
+            runCatching {
+                val scale = minOf(1f, 576f / w.toFloat())
+                val bw = (w * scale).toInt().coerceAtLeast(1)
+                val bh = (h * scale).toInt().coerceAtLeast(1)
+                val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                canvas.scale(scale, scale)
+                wv.draw(canvas)
+                val bos = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, 50, bos)
+                bmp.recycle()
+                Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
+            }.getOrNull()
+        }
+    }
+
+    // ---------- Direct JS Action Execution ----------
+
+    suspend fun executeAction(
+        context: Context,
+        action: BrowserAction,

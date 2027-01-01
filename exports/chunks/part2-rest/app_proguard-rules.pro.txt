@@ -1,0 +1,11 @@
+// Source: android/app/proguard-rules.pro
+// Chunk: 1/1 | Lines: 1-8 (of 8)
+
+-keep class app.nasaqdeck.android.** { *; }
+-dontwarn org.apache.fontbox.**
+-dontwarn com.tom_roush.pdfbox.**
+-keep class com.tom_roush.pdfbox.** { *; }
+-keep class com.google.mlkit.** { *; }
+-keep class com.googlecode.tesseract.** { *; }
+-keep class com.googlecode.leptonica.** { *; }
+

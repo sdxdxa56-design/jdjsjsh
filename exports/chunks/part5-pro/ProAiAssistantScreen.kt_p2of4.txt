@@ -1,0 +1,369 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/ProAiAssistantScreen.kt
+// Chunk: 2/4 | Lines: 459-824 (of 1420)
+
+                                            shape = RoundedCornerShape(12.dp)
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Column(Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = "[$pName] ${slot.label}" +
+                                                                if (isAct) " (نشط ✓)" else if (slot.exhausted) " (منتهي ⚠)" else "",
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 12.sp,
+                                                            color = when {
+                                                                slot.exhausted -> Color(0xFFFCA5A5)
+                                                                isAct -> Color(0xFF5EEAD4)
+                                                                else -> Color.White
+                                                            }
+                                                        )
+                                                        Text(
+                                                            text = slot.apiKey.take(8) + "••••••" + slot.apiKey.takeLast(4),
+                                                            fontSize = 10.5.sp,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            color = NasaqMuted
+                                                        )
+                                                    }
+                                                    if (!isAct || slot.exhausted) {
+                                                        TextButton(
+                                                            onClick = {
+                                                                ProSecretsVault.selectGeminiKey(context, slot.id)
+                                                                refreshStates()
+                                                                statusNotice = true to "تم تفعيل ${slot.label} ✓"
+                                                            },
+                                                            contentPadding = PaddingValues(horizontal = 6.dp)
+                                                        ) { Text("تفعيل", fontSize = 11.sp) }
+                                                    }
+                                                    if (slot.modelQuotas.isNotEmpty()) {
+                                                        IconButton(
+                                                            onClick = {
+                                                                ProSecretsVault.resetKeyQuotas(context, slot.id)
+                                                                refreshStates()
+                                                            },
+                                                            modifier = Modifier.size(28.dp)
+                                                        ) {
+                                                            Icon(Icons.Default.Refresh, contentDescription = "تصفير حصص المفتاح", tint = Color(0xFF38BDF8), modifier = Modifier.size(15.dp))
+                                                        }
+                                                    }
+                                                    IconButton(
+                                                        onClick = {
+                                                            ProSecretsVault.deleteGeminiKey(context, slot.id)
+                                                            refreshStates()
+                                                        },
+                                                        modifier = Modifier.size(28.dp)
+                                                    ) {
+                                                        Icon(Icons.Default.Delete, null, tint = Color(0xFFF87171), modifier = Modifier.size(15.dp))
+                                                    }
+                                                }
+
+                                                // Per-model quota badges
+                                                val displayModels = (GeminiApiKeySlot.defaultModelsForProvider(slot.provider) +
+                                                    listOfNotNull(slot.customModel.takeIf { it.isNotBlank() }) +
+                                                    slot.modelQuotas.keys).distinct()
+                                                if (displayModels.isNotEmpty()) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .horizontalScroll(rememberScrollState()),
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                    ) {
+                                                        displayModels.forEach { mod ->
+                                                            val q = slot.modelQuotas[mod]
+                                                            val rem = q?.resetAtMs?.takeIf { it > System.currentTimeMillis() }
+                                                                ?.let { " ~${ProSecretsVault.formatRemainingTime(it)}" }.orEmpty()
+                                                            val (badge, bgColor, fgColor) = when (q?.status) {
+                                                                "OK" -> Triple("🟢 $mod", Color(0xFF0A2E26), Color(0xFF6EE7B7))
+                                                                "EXHAUSTED" -> Triple("🟠 $mod$rem", Color(0xFF33200B), Color(0xFFFCD34D))
+                                                                "ZERO_LIMIT" -> Triple("⚪ $mod (0)", Color(0xFF1E293B), Color(0xFF94A3B8))
+                                                                "OVERLOADED" -> Triple("⏳ $mod (503)", Color(0xFF2B1F3A), Color(0xFFD8B4FE))
+                                                                "INVALID_KEY" -> Triple("🔴 مفتاح مرفوض", Color(0xFF361418), Color(0xFFFCA5A5))
+                                                                else -> Triple("• $mod", Color(0xFF162033), Color(0xFFCBD5E1))
+                                                            }
+                                                            Surface(color = bgColor, shape = RoundedCornerShape(8.dp)) {
+                                                                Text(
+                                                                    text = badge,
+                                                                    color = fgColor,
+                                                                    fontSize = 9.5.sp,
+                                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                if (!slot.lastError.isNullOrBlank()) {
+                                                    Text(
+                                                        text = slot.lastError,
+                                                        fontSize = 9.8.sp,
+                                                        color = Color(0xFFFBBF24),
+                                                        lineHeight = 13.sp
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        enabled = !probingAll,
+                                        onClick = {
+                                            probingAll = true
+                                            statusNotice = null
+                                            scope.launch {
+                                                val report = ProAiProviderRouter.probeAllKeysAndModels(context)
+                                                probingAll = false
+                                                refreshStates()
+                                                statusNotice = true to "نتيجة فحص جميع المفاتيح والنماذج:\n$report"
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1.3f),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(if (probingAll) "جاري فحص كل النماذج..." else "فحص كل المفاتيح والنماذج", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            ProSecretsVault.resetAllQuotas(context)
+                                            refreshStates()
+                                            statusNotice = true to "تم تصفير حالة الحصص لجميع المفاتيح والنماذج ✓"
+                                        },
+                                        modifier = Modifier.weight(0.7f),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("تصفير الحصص", fontSize = 10.5.sp, color = Color(0xFF38BDF8))
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = Color(0xFF1E293B))
+
+                            Text("اختر المزوّد لإضافة مفتاح جديد:", fontSize = 11.5.sp, color = NasaqMuted)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    GeminiApiKeySlot.PROVIDER_GEMINI to "Gemini",
+                                    GeminiApiKeySlot.PROVIDER_OPENAI to "ChatGPT",
+                                    GeminiApiKeySlot.PROVIDER_DEEPSEEK to "DeepSeek",
+                                    GeminiApiKeySlot.PROVIDER_GROQ to "Groq",
+                                    GeminiApiKeySlot.PROVIDER_OPENROUTER to "OpenRouter",
+                                    GeminiApiKeySlot.PROVIDER_CUSTOM to "مخصص"
+                                ).forEach { (pid, pLabel) ->
+                                    FilterChip(
+                                        selected = newKeyProvider == pid,
+                                        onClick = { newKeyProvider = pid },
+                                        label = { Text(pLabel, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+
+                            if (newKeyProvider == GeminiApiKeySlot.PROVIDER_CUSTOM) {
+                                OutlinedTextField(
+                                    value = newKeyBaseUrl,
+                                    onValueChange = { newKeyBaseUrl = it },
+                                    label = { Text("Base URL (مثال: https://api.x.ai/v1)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = newKeyCustomModel,
+                                    onValueChange = { newKeyCustomModel = it },
+                                    label = { Text("اسم النموذج (مثال: grok-2-latest)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = newKeyLabel,
+                                onValueChange = { newKeyLabel = it },
+                                label = { Text("اسم المفتاح (اختياري، مثلاً: ديب سيك الرئيسي)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            OutlinedTextField(
+                                value = newKeyInput,
+                                onValueChange = { raw ->
+                                    newKeyInput = raw
+                                    val t = raw.trim()
+                                    if (t.length >= 6 && newKeyProvider != GeminiApiKeySlot.PROVIDER_CUSTOM) {
+                                        val auto = GeminiApiKeySlot.detectProviderFromKey(t)
+                                        if (auto != GeminiApiKeySlot.PROVIDER_OPENAI || t.startsWith("sk-proj-")) {
+                                            newKeyProvider = auto
+                                        }
+                                    }
+                                },
+                                label = { Text("ألصق مفتاح API (${GeminiApiKeySlot.providerDisplayName(newKeyProvider)})") },
+                                placeholder = {
+                                    Text(
+                                        when (newKeyProvider) {
+                                            GeminiApiKeySlot.PROVIDER_OPENAI -> "sk-proj-... أو sk-..."
+                                            GeminiApiKeySlot.PROVIDER_DEEPSEEK -> "sk-..."
+                                            GeminiApiKeySlot.PROVIDER_GROQ -> "gsk_..."
+                                            GeminiApiKeySlot.PROVIDER_OPENROUTER -> "sk-or-v1-..."
+                                            GeminiApiKeySlot.PROVIDER_CUSTOM -> "API Key"
+                                            else -> "AIzaSy... أو AQ...."
+                                        }
+                                    )
+                                },
+                                singleLine = true,
+                                visualTransformation = if (showNewKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showNewKey = !showNewKey }) {
+                                        Icon(
+                                            if (showNewKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = "إظهار/إخفاء"
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !testingKey,
+                                    onClick = {
+                                        val keyToTest = newKeyInput.trim().ifBlank { activeKeySlot?.apiKey.orEmpty() }
+                                        if (newKeyInput.isNotBlank()) {
+                                            ProSecretsVault.addOrActivateGeminiKey(
+                                                context = context,
+                                                rawKey = newKeyInput.trim(),
+                                                customLabel = newKeyLabel.trim(),
+                                                provider = newKeyProvider,
+                                                baseUrl = newKeyBaseUrl.trim(),
+                                                customModel = newKeyCustomModel.trim()
+                                            )
+                                            newKeyInput = ""
+                                            newKeyLabel = ""
+                                            newKeyBaseUrl = ""
+                                            newKeyCustomModel = ""
+                                            refreshStates()
+                                        }
+                                        testingKey = true
+                                        statusNotice = null
+                                        scope.launch {
+                                            val (ok, msg) = ProGeminiClient.verifyApiKey(context, keyToTest, selectedModel)
+                                            testingKey = false
+                                            refreshStates()
+                                            statusNotice = ok to msg
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(if (testingKey) "جاري الفحص..." else "حفظ وتفعيل وفحص", fontWeight = FontWeight.Bold)
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        val targetUrl = when (newKeyProvider) {
+                                            GeminiApiKeySlot.PROVIDER_OPENAI -> "https://platform.openai.com/api-keys"
+                                            GeminiApiKeySlot.PROVIDER_DEEPSEEK -> "https://platform.deepseek.com/api_keys"
+                                            GeminiApiKeySlot.PROVIDER_GROQ -> "https://console.groq.com/keys"
+                                            GeminiApiKeySlot.PROVIDER_OPENROUTER -> "https://openrouter.ai/keys"
+                                            else -> "https://aistudio.google.com/apikey"
+                                        }
+                                        AccessibilityScreenAgent.openUrlInBrowser(context, targetUrl)
+                                    }
+                                ) {
+                                    Text("جلب مفتاح", fontSize = 12.sp)
+                                }
+                            }
+
+                            Text("النموذج المفضّل لـ Gemini (عند استخدام مفتاح Gemini):", fontSize = 12.sp, color = NasaqMuted)
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                ProAiStorage.AVAILABLE_MODELS.forEach { (modelId, label) ->
+                                    val isSelected = selectedModel == modelId
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = {
+                                            selectedModel = modelId
+                                            ProAiStorage.saveSelectedModel(context, modelId)
+                                        },
+                                        label = { Text(label, fontSize = 11.sp) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("إرسال لقطة حية للشاشة مع العناصر", fontSize = 12.sp)
+                                    Switch(
+                                        checked = includeScreenshot,
+                                        onCheckedChange = {
+                                            includeScreenshot = it
+                                            ProAiStorage.setIncludeScreenshot(context, it)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                statusNotice?.let { (ok, text) ->
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (ok) Color(0xFF0A2E2B) else Color(0xFF2D1216)
+                            ),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text(
+                                text = text,
+                                color = if (ok) Color(0xFF5EEAD4) else Color(0xFFFCA5A5),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Live AI Movement & Execution Trace Inspector Card (Copyable Report)
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF151930)),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Default.Analytics, null, tint = Color(0xFFA78BFA), modifier = Modifier.size(19.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "مراقب وفاحص تحركات النموذج (تقرير للنسخ)",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.5.sp,
+                                        color = Color.White
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        traceStats = ProAiTraceRecorder.getStats(context)
+                                        humanityMetrics = ProHumanityInspector.analyze(context)
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "تحديث", tint = Color(0xFFA78BFA), modifier = Modifier.size(16.dp))
+                                }
+                            }
+

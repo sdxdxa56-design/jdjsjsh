@@ -1,0 +1,568 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/VoiceMemoScreen.kt
+// Chunk: 1/3 | Lines: 1-565 (of 1235)
+
+package app.nasaqdeck.android.ui.screens
+
+import android.Manifest
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+import app.nasaqdeck.android.pro.ProAiProviderRouter
+import app.nasaqdeck.android.pro.ProAiStorage
+import app.nasaqdeck.android.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+data class LocalVoiceMemo(
+    val id: String,
+    val title: String,
+    val category: String,
+    val body: String,
+    val languageCode: String,
+    val durationSec: Int,
+    val createdAtMs: Long,
+    val audioPath: String = ""
+)
+
+private object LocalVoiceMemoStore {
+    private const val FILE_NAME = "voice_memos_local_v1.json"
+    private const val AUDIO_DIR_NAME = "voice_memos_audio"
+
+    private fun storeFile(context: Context): File = File(context.filesDir, FILE_NAME)
+
+    fun audioDir(context: Context): File {
+        val dir = File(context.filesDir, AUDIO_DIR_NAME)
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    fun newAudioFile(context: Context): File = File(audioDir(context), "memo_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.m4a")
+
+    fun load(context: Context): List<LocalVoiceMemo> {
+        val f = storeFile(context)
+        if (!f.exists()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(f.readText(Charsets.UTF_8))
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        LocalVoiceMemo(
+                            id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+                            title = o.optString("title", "مذكرة صوتية"),
+                            category = o.optString("category", "عام"),
+                            body = o.optString("body", ""),
+                            languageCode = o.optString("languageCode", "ar-SA"),
+                            durationSec = o.optInt("durationSec", 0),
+                            createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis()),
+                            audioPath = o.optString("audioPath", "")
+                        )
+                    )
+                }
+            }.sortedByDescending { it.createdAtMs }
+        }.getOrElse { emptyList() }
+    }
+
+    fun save(context: Context, list: List<LocalVoiceMemo>) {
+        val arr = JSONArray()
+        list.forEach { m ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", m.id)
+                    put("title", m.title)
+                    put("category", m.category)
+                    put("body", m.body)
+                    put("languageCode", m.languageCode)
+                    put("durationSec", m.durationSec)
+                    put("createdAtMs", m.createdAtMs)
+                    if (m.audioPath.isNotBlank()) put("audioPath", m.audioPath)
+                }
+            )
+        }
+        runCatching {
+            storeFile(context).writeText(arr.toString(), Charsets.UTF_8)
+        }.onFailure { err ->
+            TempDiagnosticsInspector.logError("VOICE_MEMO", "Failed saving local memo store", err)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun VoiceMemoScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    var memos by remember { mutableStateOf(LocalVoiceMemoStore.load(context)) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategoryFilter by remember { mutableStateOf("الكل") }
+
+    var draftTitle by remember { mutableStateOf("") }
+    var draftCategory by remember { mutableStateOf("مقابلة") }
+    var draftBody by remember { mutableStateOf("") }
+    var draftAudioPath by remember { mutableStateOf("") }
+    var editingMemoId by remember { mutableStateOf<String?>(null) }
+
+    // Default to real local audio recording ("audio") so it ALWAYS works offline on every device.
+    // Users can also switch to live Speech-to-Text ("speech") anytime.
+    var recordMode by remember { mutableStateOf("audio") } // "audio" | "speech"
+    var langCode by remember { mutableStateOf("ar-SA") } // ar-SA or en-US
+    var isRecording by remember { mutableStateOf(false) }
+    var livePartial by remember { mutableStateOf("") }
+    var elapsedSec by remember { mutableIntStateOf(0) }
+    var micLevel by remember { mutableFloatStateOf(0f) }
+    var recordingStartMs by remember { mutableLongStateOf(0L) }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+    var isErrorMsg by remember { mutableStateOf(false) }
+    var autoContinue by remember { mutableStateOf(true) }
+    var smartVadEnabled by remember { mutableStateOf(false) }
+    var preferOfflineStt by remember { mutableStateOf(false) }
+    var lastVoiceActivityMs by remember { mutableLongStateOf(0L) }
+    var pocketSummary by remember { mutableStateOf("") }
+    var pocketBusy by remember { mutableStateOf(false) }
+    val memoScope = rememberCoroutineScope()
+
+    var activeRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var activeAudioFile by remember { mutableStateOf<File?>(null) }
+    var activeRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+
+    var playingMemoId by remember { mutableStateOf<String?>(null) }
+    var activePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    val recognizerAvailable = remember { SpeechRecognizer.isRecognitionAvailable(context) }
+    val categories = remember { listOf("مقابلة", "اجتماع", "خبر", "مهمة", "فكرة", "عام") }
+
+    fun stopPlayback() {
+        runCatching {
+            activePlayer?.stop()
+            activePlayer?.release()
+        }
+        activePlayer = null
+        playingMemoId = null
+    }
+
+    fun playAudioFile(id: String, path: String) {
+        if (playingMemoId == id) {
+            stopPlayback()
+            return
+        }
+        stopPlayback()
+        val f = File(path)
+        if (!f.exists() || f.length() <= 0L) {
+            statusMsg = "ملف الصوت المحلي غير موجود أو فارغ."
+            isErrorMsg = true
+            return
+        }
+        runCatching {
+            val mp = MediaPlayer().apply {
+                setDataSource(f.absolutePath)
+                prepare()
+                setOnCompletionListener {
+                    playingMemoId = null
+                    runCatching { it.release() }
+                    if (activePlayer === it) activePlayer = null
+                }
+                start()
+            }
+            activePlayer = mp
+            playingMemoId = id
+        }.onFailure { err ->
+            TempDiagnosticsInspector.logError("VOICE_MEMO", "MediaPlayer failed for $path", err)
+            statusMsg = "تعذر تشغيل التسجيل: ${err.message ?: "خطأ غير معروف"}"
+            isErrorMsg = true
+            stopPlayback()
+        }
+    }
+
+    fun stopAudioRecorder(saveResult: Boolean) {
+        val rec = activeRecorder
+        val file = activeAudioFile
+        activeRecorder = null
+        activeAudioFile = null
+        isRecording = false
+        micLevel = 0f
+        if (rec != null) {
+            runCatching { rec.stop() }.onFailure { err ->
+                TempDiagnosticsInspector.logWarn("VOICE_MEMO", "MediaRecorder.stop warning: ${err.message}")
+            }
+            runCatching { rec.reset() }
+            runCatching { rec.release() }
+        }
+        if (saveResult && file != null && file.exists() && file.length() > 512L) {
+            draftAudioPath = file.absolutePath
+            val kb = (file.length() / 1024L).coerceAtLeast(1L)
+            statusMsg = "تم تسجيل الصوت محلياً ✓ (${kb}KB · ${elapsedSec}ث) — اضغط «حفظ في الهاتف» أو شغّله أدناه"
+            isErrorMsg = false
+            TempDiagnosticsInspector.log("VOICE_MEMO", "Audio recorded ok (${file.length()} bytes, ${elapsedSec}s)")
+        } else if (saveResult && file != null) {
+            runCatching { file.delete() }
+            statusMsg = "التسجيل قصير جداً أو لم يصل صوت من الميكروفون. تأكد من صلاحية الميكروفون ثم حاول مجدداً."
+            isErrorMsg = true
+        }
+    }
+
+    fun stopSpeechListening() {
+        autoContinue = false
+        isRecording = false
+        livePartial = ""
+        micLevel = 0f
+        mainHandler.removeCallbacksAndMessages(null)
+        runCatching {
+            activeRecognizer?.stopListening()
+            activeRecognizer?.cancel()
+            activeRecognizer?.destroy()
+        }
+        activeRecognizer = null
+    }
+
+    fun stopAnyRecording(saveAudio: Boolean = true) {
+        if (activeRecorder != null) stopAudioRecorder(saveResult = saveAudio)
+        if (activeRecognizer != null) stopSpeechListening()
+        isRecording = false
+        micLevel = 0f
+    }
+
+    fun startAudioRecorderInternal() {
+        stopPlayback()
+        stopAnyRecording(saveAudio = false)
+        val outFile = LocalVoiceMemoStore.newAudioFile(context)
+        runCatching {
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            recorder.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioEncodingBitRate(96_000)
+                setAudioSamplingRate(44_100)
+                setOutputFile(outFile.absolutePath)
+                prepare()
+                start()
+            }
+            activeRecorder = recorder
+            activeAudioFile = outFile
+            recordingStartMs = System.currentTimeMillis()
+            elapsedSec = 0
+            isRecording = true
+            statusMsg = "جاري التسجيل الصوتي محلياً داخل الهاتف... تحدّث الآن"
+            isErrorMsg = false
+            TempDiagnosticsInspector.log("VOICE_MEMO", "Started local M4A recording")
+        }.onFailure { err ->
+            runCatching { outFile.delete() }
+            isRecording = false
+            activeRecorder = null
+            activeAudioFile = null
+            TempDiagnosticsInspector.logError("VOICE_MEMO", "MediaRecorder start failed", err)
+            statusMsg = "تعذر تشغيل الميكروفون (${err.message ?: err.javaClass.simpleName}). تحقق من أن الميكروفون غير مستخدم في تطبيق آخر."
+            isErrorMsg = true
+        }
+    }
+
+    val fallbackSpeechLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val matches = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val text = matches?.firstOrNull().orEmpty().trim()
+            if (text.isNotBlank()) {
+                draftBody = if (draftBody.isBlank()) text else "$draftBody\n$text"
+                statusMsg = "تم تحويل التسجيل الصوتي إلى نص ✓ (محفوظ محلياً فقط)"
+                isErrorMsg = false
+            }
+        }
+    }
+
+    fun launchSystemSpeechFallback() {
+        runCatching {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, langCode)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, if (langCode.startsWith("ar")) "تحدث الآن لتحويل صوتك إلى نص..." else "Speak now to transcribe...")
+            }
+            fallbackSpeechLauncher.launch(intent)
+        }.onFailure { err ->
+            TempDiagnosticsInspector.logError("VOICE_MEMO", "System speech fallback unavailable", err)
+            statusMsg = "لا يتوفر محرك تحويل صوت لنص في هذا الجهاز — استخدم وضع «تسجيل صوتي محلي» لأنه يعمل بدون أي خدمة خارجية."
+            isErrorMsg = true
+            recordMode = "audio"
+        }
+    }
+
+    fun startSpeechListeningInternal() {
+        stopPlayback()
+        stopAnyRecording(saveAudio = false)
+        if (!recognizerAvailable) {
+            statusMsg = "خدمة التعرف على الصوت غير متاحة في الجهاز — تم التبديل لإدخال بديل (أو اختر «تسجيل صوتي محلي»)."
+            isErrorMsg = true
+            launchSystemSpeechFallback()
+            return
+        }
+        val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+        if (recognizer == null) {
+            TempDiagnosticsInspector.logError("VOICE_MEMO", "createSpeechRecognizer returned null")
+            statusMsg = "تعذر تهيئة خدمة تحويل الصوت إلى نص — اختر «تسجيل صوتي محلي»."
+            isErrorMsg = true
+            return
+        }
+        activeRecognizer = recognizer
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langCode)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langCode)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            if (preferOfflineStt) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+        }
+
+        fun scheduleRestart() {
+            mainHandler.postDelayed({
+                if (autoContinue && isRecording && activeRecognizer === recognizer) {
+                    runCatching { recognizer.startListening(intent) }.onFailure {
+                        isRecording = false
+                        autoContinue = false
+                    }
+                }
+            }, 550L)
+        }
+
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                statusMsg = if (langCode.startsWith("ar")) "جاري الاستماع لتحويل الكلام إلى نص..." else "Listening to transcribe..."
+                isErrorMsg = false
+            }
+
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {
+                micLevel = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+            }
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() { micLevel = 0f }
+
+            override fun onError(error: Int) {
+                livePartial = ""
+                micLevel = 0f
+                val msg = when (error) {
+                    SpeechRecognizer.ERROR_AUDIO -> "تعذر التقاط الصوت من الميكروفون."
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "يلزم منح صلاحية الميكروفون أولاً."
+                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "خدمة الصوت مشغولة — أعد الضغط بعد لحظة."
+                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                        "يلزم اتصال أو نموذج لغة لتحويل الصوت إلى نص. جرّب «تسجيل صوتي محلي» (يعمل بدون إنترنت!)."
+                    else -> "توقف التعرف الصوتي (رمز $error) — جرّب «تسجيل صوتي محلي»."
+                }
+                if (autoContinue && isRecording && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+                    scheduleRestart()
+                } else {
+                    if (msg != null) {
+                        statusMsg = msg
+                        isErrorMsg = true
+                        TempDiagnosticsInspector.logWarn("VOICE_MEMO", "SpeechRecognizer error=$error")
+                    }
+                    stopSpeechListening()
+                }
+            }
+
+            override fun onResults(results: Bundle?) {
+                val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+                livePartial = ""
+                if (phrase.isNotBlank()) {
+                    draftBody = if (draftBody.isBlank()) phrase else "$draftBody $phrase"
+                }
+                if (autoContinue && isRecording) {
+                    scheduleRestart()
+                } else {
+                    isRecording = false
+                }
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                livePartial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+
+        isRecording = true
+        autoContinue = true
+        recordingStartMs = System.currentTimeMillis()
+        elapsedSec = 0
+        runCatching { recognizer.startListening(intent) }
+            .onFailure { err ->
+                TempDiagnosticsInspector.logError("VOICE_MEMO", "SpeechRecognizer.startListening failed", err)
+                stopSpeechListening()
+                launchSystemSpeechFallback()
+            }
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            if (recordMode == "audio") startAudioRecorderInternal() else startSpeechListeningInternal()
+        } else {
+            statusMsg = "لم يتم منح صلاحية الميكروفون. فعّلها من إعدادات التطبيق لاستخدام المفكرة الصوتية."
+            isErrorMsg = true
+            TempDiagnosticsInspector.logWarn("VOICE_MEMO", "RECORD_AUDIO permission denied")
+        }
+    }
+
+    fun toggleRecord() {
+        if (isRecording) {
+            stopAnyRecording(saveAudio = true)
+            if (recordMode == "speech") {
+                statusMsg = "تم إيقاف الإملاء — راجع النص ثم اضغط «حفظ في الهاتف»"
+                isErrorMsg = false
+            }
+        } else {
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                if (recordMode == "audio") startAudioRecorderInternal() else startSpeechListeningInternal()
+            } else {
+                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    LaunchedEffect(isRecording, recordMode, smartVadEnabled) {
+        lastVoiceActivityMs = System.currentTimeMillis()
+        while (isRecording) {
+            val now = System.currentTimeMillis()
+            elapsedSec = ((now - recordingStartMs) / 1000L).toInt().coerceAtLeast(0)
+            if (recordMode == "audio") {
+                val amp = runCatching { activeRecorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+                micLevel = (amp / 18_000f).coerceIn(0f, 1f)
+                if (smartVadEnabled) {
+                    if (amp > 1_400) {
+                        lastVoiceActivityMs = now
+                    } else if (elapsedSec >= 3 && now - lastVoiceActivityMs >= 4_000L) {
+                        stopAudioRecorder(saveResult = true)
+                        statusMsg = "المسجّل الذكي: توقف تلقائياً بعد 4 ثوانٍ من السكوت ✓"
+                        isErrorMsg = false
+                        break
+                    }
+                }
+            }
+            delay(180L)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            stopAnyRecording(saveAudio = false)
+            stopPlayback()
+        }
+    }
+
+    val filteredMemos = remember(memos, searchQuery, selectedCategoryFilter) {
+        val q = searchQuery.trim().lowercase()
+        memos.filter { m ->
+            val catOk = selectedCategoryFilter == "الكل" || m.category == selectedCategoryFilter
+            val qOk = q.isBlank() || m.title.lowercase().contains(q) || m.body.lowercase().contains(q) || m.category.lowercase().contains(q)
+            catOk && qOk
+        }
+    }
+
+    val pulse = rememberInfiniteTransition(label = "micPulse")
+    val micScale by pulse.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.12f,
+        animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+        label = "scale"
+    )
+    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd hh:mm a", Locale("ar")) }
+
+    fun copyToClipboard(label: String, text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        statusMsg = "تم النسخ إلى الحافظة ✓"
+        isErrorMsg = false
+    }
+
+    fun shareText(title: String, text: String) {
+        runCatching {
+            val i = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            context.startActivity(Intent.createChooser(i, "مشاركة المذكرة النصية"))
+        }
+    }
+
+    fun formatSrtTimestamp(totalMs: Long): String {
+        val h = totalMs / 3_600_000L
+        val m = (totalMs % 3_600_000L) / 60_000L
+        val s = (totalMs % 60_000L) / 1000L
+        val ms = totalMs % 1000L
+        return String.format(Locale.US, "%02d:%02d:%02d,%03d", h, m, s, ms)
+    }
+
+    fun exportMemoAsSrt(memo: LocalVoiceMemo) {
+        val body = memo.body.trim()
+        if (body.isBlank()) {
+            statusMsg = "أضف نصاً للمذكرة أولاً لتصدير ملف ترجمة .srt"
+            isErrorMsg = true
+            return
+        }
+        val chunks = body.split(Regex("[.\\n؟!،]+")).map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { listOf(body) }
+        val totalMs = (memo.durationSec.coerceAtLeast(chunks.size * 2) * 1000L)
+        val stepMs = (totalMs / chunks.size.coerceAtLeast(1)).coerceAtLeast(1500L)
+        val srt = buildString {

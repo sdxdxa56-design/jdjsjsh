@@ -1,0 +1,197 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/ProAiAssistantScreen.kt
+// Chunk: 4/4 | Lines: 1227-1420 (of 1420)
+
+                                OutlinedTextField(
+                                    value = sNotes,
+                                    onValueChange = { sNotes = it },
+                                    label = { Text("ملاحظات (خطة الاشتراك، صلاحيات، إلخ)") },
+                                    minLines = 2,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            ProSecretsVault.upsertSecret(
+                                                context,
+                                                SecretEntry(
+                                                    id = editingSecretId ?: java.util.UUID.randomUUID().toString(),
+                                                    title = sTitle.ifBlank { sSite.ifBlank { "سر محفوظ" } },
+                                                    category = sCategory,
+                                                    siteOrPackage = sSite,
+                                                    url = sUrl,
+                                                    email = sEmail,
+                                                    username = sUsername,
+                                                    password = sPassword,
+                                                    apiTokenOrKey = sToken,
+                                                    notes = sNotes,
+                                                    autoCaptured = false
+                                                )
+                                            )
+                                            showSecretEditor = false
+                                            refreshStates()
+                                            statusNotice = true to "تم حفظ السر في الخزنة المشفرة وربطه بالذكاء ✓"
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        colors = ButtonDefaults.buttonColors(containerColor = NasaqTeal)
+                                    ) { Text("حفظ بالخزنة", fontWeight = FontWeight.Bold) }
+
+                                    OutlinedButton(onClick = { showSecretEditor = false }) {
+                                        Text("إلغاء")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Search & Filter Bar
+                item {
+                    OutlinedTextField(
+                        value = secretSearch,
+                        onValueChange = { secretSearch = it },
+                        label = { Text("ابحث في الأسرار (موقع، بريد، توكن، اشتراك)...") },
+                        leadingIcon = { Icon(Icons.Default.Search, null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(Modifier.height(6.dp))
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "all" to "الكل",
+                            SecretEntry.CATEGORY_ACCOUNT to "حسابات",
+                            SecretEntry.CATEGORY_API_KEY to "مفاتيح",
+                            SecretEntry.CATEGORY_SUBSCRIPTION to "اشتراكات"
+                        ).forEach { (cat, lbl) ->
+                            FilterChip(
+                                selected = selectedCategoryFilter == cat,
+                                onClick = { selectedCategoryFilter = cat },
+                                label = { Text(lbl, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                }
+
+                if (filteredSecrets.isEmpty()) {
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = NasaqSurface),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text(
+                                "لا توجد أسرار مطابقة حالياً. يمكنك الإضافة يدوياً بالأعلى، أو تسجيل الدخول في أي موقع/تطبيق وسيتم الالتقاط تلقائياً.",
+                                fontSize = 12.sp,
+                                color = NasaqMuted,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+                }
+
+                items(filteredSecrets, key = { it.id }) { secret ->
+                    val isRevealed = secret.id in revealedSecretIds
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = NasaqSurface),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(secret.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color.White)
+                                    val badge = if (secret.autoCaptured) "التقاط تلقائي" else "يدوي"
+                                    val catLbl = when (secret.category) {
+                                        SecretEntry.CATEGORY_API_KEY -> "مفتاح/توكن"
+                                        SecretEntry.CATEGORY_SUBSCRIPTION -> "اشتراك"
+                                        SecretEntry.CATEGORY_OTHER -> "أخرى"
+                                        else -> "حساب"
+                                    }
+                                    Text(
+                                        "${secret.siteOrPackage.ifBlank { "-" }} · $catLbl · $badge",
+                                        fontSize = 11.sp,
+                                        color = NasaqGold
+                                    )
+                                }
+                                Row {
+                                    IconButton(
+                                        onClick = {
+                                            revealedSecretIds = if (isRevealed) revealedSecretIds - secret.id else revealedSecretIds + secret.id
+                                        }
+                                    ) {
+                                        Icon(
+                                            if (isRevealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = "إظهار",
+                                            tint = NasaqTeal,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(onClick = { openSecretForm(secret) }) {
+                                        Icon(Icons.Default.Edit, contentDescription = "تعديل", tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            ProSecretsVault.deleteSecret(context, secret.id)
+                                            refreshStates()
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.Delete, contentDescription = "حذف", tint = Color(0xFFF87171), modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+
+                            if (secret.email.isNotBlank()) {
+                                SecretFieldRow("البريد", secret.email, onCopy = { copyToClipboard("البريد", secret.email) })
+                            }
+                            if (secret.username.isNotBlank()) {
+                                SecretFieldRow("المستخدم", secret.username, onCopy = { copyToClipboard("اسم المستخدم", secret.username) })
+                            }
+                            if (secret.password.isNotBlank()) {
+                                val shown = if (isRevealed) secret.password else "••••••••"
+                                SecretFieldRow("كلمة السر", shown, onCopy = { copyToClipboard("كلمة السر", secret.password) })
+                            }
+                            if (secret.apiTokenOrKey.isNotBlank()) {
+                                val shown = if (isRevealed) secret.apiTokenOrKey else secret.apiTokenOrKey.take(6) + "••••••" + secret.apiTokenOrKey.takeLast(3)
+                                SecretFieldRow("المفتاح/التوكن", shown, onCopy = { copyToClipboard("المفتاح", secret.apiTokenOrKey) })
+                            }
+                            if (secret.notes.isNotBlank()) {
+                                Text("ملاحظات: ${secret.notes}", fontSize = 11.sp, color = NasaqMuted)
+                            }
+                        }
+                    }
+                }
+
+                item { Spacer(Modifier.height(24.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SecretFieldRow(label: String, value: String, onCopy: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "$label: $value",
+            fontSize = 12.sp,
+            color = Color(0xFFE2E8F0),
+            modifier = Modifier.weight(1f)
+        )
+        TextButton(
+            onClick = onCopy,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+        ) {
+            Icon(Icons.Default.ContentCopy, null, Modifier.size(13.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("نسخ", fontSize = 11.sp)
+        }
+    }
+}
+

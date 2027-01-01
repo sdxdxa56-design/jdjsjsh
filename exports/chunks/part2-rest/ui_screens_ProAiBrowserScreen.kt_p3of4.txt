@@ -1,0 +1,315 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/ProAiBrowserScreen.kt
+// Chunk: 3/4 | Lines: 891-1202 (of 1320)
+
+                                                    val memSum = workingMemory.entries.joinToString("; ") { "${it.key}=${it.value.take(40)}" }
+                                                    val stepsSum = chatMessages.takeLast(3).joinToString(" || ") {
+                                                        "${it.role}:${it.text.take(60)}${it.executionLog?.let { l -> " [$l]" }.orEmpty()}"
+                                                    }
+                                                    ProContextDriftInspector.markUserFeedback(
+                                                        context = context,
+                                                        tag = tag,
+                                                        note = "وسم يدوي من المستخدم أثناء العمل: $tag",
+                                                        currentUrl = activeTab?.url.orEmpty(),
+                                                        goal = agentState.goal,
+                                                        openTabsSummary = tabsSum,
+                                                        memorySummary = memSum,
+                                                        recentStepsSummary = stepsSum
+                                                    )
+                                                    toastMsg = "📌 تم تسجيل «$tag» في التقرير الموحّد ✓"
+                                                }
+                                            ) {
+                                                Text(
+                                                    tag,
+                                                    fontSize = 9.5.sp,
+                                                    color = Color(0xFFFDE68A),
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    LazyColumn(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        items(chatMessages, key = { it.id }) { m ->
+                                            Surface(
+                                                color = when (m.role) {
+                                                    "user" -> Color(0xFF0F3D3E)
+                                                    "system" -> Color(0xFF28203B)
+                                                    else -> Color(0xFF14213A)
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(Modifier.padding(8.dp)) {
+                                                    val tag = m.stepIndex?.let { "خطوة $it · " }.orEmpty()
+                                                    Text(tag + m.text, fontSize = 11.2.sp, color = Color.White)
+                                                    if (!m.executionLog.isNullOrBlank()) {
+                                                        Text(
+                                                            m.executionLog,
+                                                            fontSize = 10.sp,
+                                                            color = if (m.executionLog.contains("✕")) Color(0xFFFBBF24) else Color(0xFF34D399)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Sub-tab 1: Browser Secrets & Default Account Identity
+                            1 -> {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize().padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    item {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("التقاط تلقائي للحسابات والمفاتيح داخل المتصفح", fontSize = 11.sp, color = Color(0xFF5EEAD4))
+                                            Switch(
+                                                checked = autoCapture,
+                                                onCheckedChange = {
+                                                    autoCapture = it
+                                                    ProSecretsVault.setAutoCaptureEnabled(context, it)
+                                                }
+                                            )
+                                        }
+                                    }
+                                    item {
+                                        Surface(color = Color(0xFF121C32), shape = RoundedCornerShape(10.dp)) {
+                                            Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                Text("إضافة حساب / هوية Gmail افتراضية لإنشاء الحسابات بكل المواقع:", fontSize = 10.8.sp, color = NasaqGold, fontWeight = FontWeight.Bold)
+                                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                    OutlinedTextField(
+                                                        value = newAccTitle,
+                                                        onValueChange = { newAccTitle = it },
+                                                        label = { Text("الاسم", fontSize = 10.sp) },
+                                                        singleLine = true,
+                                                        modifier = Modifier.weight(0.9f)
+                                                    )
+                                                    OutlinedTextField(
+                                                        value = newAccEmail,
+                                                        onValueChange = { newAccEmail = it },
+                                                        label = { Text("Gmail / البريد", fontSize = 10.sp) },
+                                                        singleLine = true,
+                                                        modifier = Modifier.weight(1.4f)
+                                                    )
+                                                }
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                    OutlinedTextField(
+                                                        value = newAccPass,
+                                                        onValueChange = { newAccPass = it },
+                                                        label = { Text("كلمة المرور", fontSize = 10.sp) },
+                                                        singleLine = true,
+                                                        visualTransformation = if (showNewPass) VisualTransformation.None else PasswordVisualTransformation(),
+                                                        trailingIcon = {
+                                                            IconButton(onClick = { showNewPass = !showNewPass }) {
+                                                                Icon(if (showNewPass) Icons.Default.VisibilityOff else Icons.Default.Visibility, null, Modifier.size(16.dp))
+                                                            }
+                                                        },
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    Button(
+                                                        onClick = {
+                                                            if (newAccEmail.isBlank()) return@Button
+                                                            val created = ProSecretsVault.upsertSecret(
+                                                                context,
+                                                                SecretEntry(
+                                                                    id = UUID.randomUUID().toString(),
+                                                                    title = newAccTitle.ifBlank { newAccEmail.substringBefore('@') },
+                                                                    category = SecretEntry.CATEGORY_ACCOUNT,
+                                                                    siteOrPackage = "default-identity",
+                                                                    email = newAccEmail.trim(),
+                                                                    username = newAccEmail.trim().substringBefore('@'),
+                                                                    password = newAccPass
+                                                                )
+                                                            )
+                                                            ProBrowserManager.setDefaultIdentityId(context, created.id)
+                                                            defaultIdentityId = created.id
+                                                            secrets = ProSecretsVault.loadSecrets(context)
+                                                            newAccTitle = ""
+                                                            newAccEmail = ""
+                                                            newAccPass = ""
+                                                            toastMsg = "تم حفظ وتعيين الهوية الافتراضية ✓"
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                                    ) { Text("حفظ", fontSize = 11.sp) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    items(secrets, key = { it.id }) { s ->
+                                        val isDefault = s.id == defaultIdentityId
+                                        Surface(
+                                            color = if (isDefault) Color(0xFF103034) else Color(0xFF111A2E),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                Modifier.padding(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(
+                                                        (if (isDefault) "★ " else "") + s.title,
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isDefault) NasaqGold else Color.White
+                                                    )
+                                                    Text(
+                                                        listOf(s.siteOrPackage, s.email, s.username).filter { it.isNotBlank() }.joinToString(" · "),
+                                                        fontSize = 10.sp,
+                                                        color = NasaqMuted,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                if (!isDefault) {
+                                                    TextButton(onClick = {
+                                                        ProBrowserManager.setDefaultIdentityId(context, s.id)
+                                                        defaultIdentityId = s.id
+                                                        toastMsg = "تم تعيينها كهوية افتراضية ★"
+                                                    }) { Text("تعيين افتراضي", fontSize = 10.sp) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Sub-tab 2: Built-in Browser Trace & Performance Inspector
+                            2 -> {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize().padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    item {
+                                        Surface(color = Color(0xFF151930), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text(
+                                                    "${traceStats.runCount} تشغيل · ${traceStats.totalSteps} خطوة · ${traceStats.totalActions} حركة (${traceStats.failedActions} فشل)",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (traceStats.failedActions > 0) Color(0xFFFBBF24) else Color(0xFF5EEAD4)
+                                                )
+                                                Text(
+                                                    "تنبيهات: ${traceStats.anomalyCount} · أخطاء Console: ${traceStats.consoleErrorCount} · متوسط DOM: ${traceStats.avgDomScanMs}ms · متوسط AI: ${traceStats.avgAiLatencyMs}ms",
+                                                    fontSize = 10.3.sp,
+                                                    color = NasaqMuted
+                                                )
+                                                if (traceStats.latestSummary.isNotBlank()) {
+                                                    Text("آخر جلسة: ${traceStats.latestSummary}", fontSize = 10.2.sp, color = Color(0xFFCBD5E1))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    item {
+                                        Surface(
+                                            color = Color(0xFF0A1624),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, Color(0xFF1E3A5F)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        "فاحص الإنساني (مقارنة بالأداء البشري)",
+                                                        fontSize = 11.4.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color(0xFF38BDF8)
+                                                    )
+                                                    Text(
+                                                        if (humanityMetrics.hasData) "${humanityMetrics.overallScore}/100" else "—",
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = when {
+                                                            !humanityMetrics.hasData -> NasaqMuted
+                                                            humanityMetrics.overallScore >= 80 -> Color(0xFF34D399)
+                                                            humanityMetrics.overallScore >= 60 -> Color(0xFFFBBF24)
+                                                            else -> Color(0xFFF87171)
+                                                        }
+                                                    )
+                                                }
+                                                Text(humanityMetrics.gradeLabel, fontSize = 10.2.sp, color = Color(0xFFCBD5E1))
+                                                if (humanityMetrics.hasData) {
+                                                    Text(
+                                                        "تراجعات: ${humanityMetrics.backtrackCount} · تكرار: ${humanityMetrics.repeatedActionCount} · مهدرة: ${humanityMetrics.wastedActionCount} · ${"%.2f".format(humanityMetrics.batchingRatio)} حركة/خطوة",
+                                                        fontSize = 10.sp,
+                                                        color = Color(0xFF93C5FD)
+                                                    )
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        humanityMetrics = ProHumanityInspector.analyze(context)
+                                                        copyText("تقرير فاحص الإنساني", ProHumanityInspector.formatCopyableReport(context))
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                ) {
+                                                    Icon(Icons.Default.ContentCopy, null, Modifier.size(13.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("نسخ تقرير فاحص الإنساني", fontSize = 10.6.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    item {
+                                        val isIgnoringBattery = remember(agentState.status) {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                                val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                                                pm.isIgnoringBatteryOptimizations(context.packageName)
+                                            } else true
+                                        }
+                                        if (!isIgnoringBattery) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent(
+                                                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                                                Uri.parse("package:${context.packageName}")
+                                                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(Icons.Default.BatteryChargingFull, null, Modifier.size(14.dp), tint = Color(0xFFFBBF24))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("منع إيقاف المتصفح بالخلفية (استثناء البطارية)", fontSize = 10.3.sp, color = Color(0xFFFBBF24))
+                                            }
+                                        }
+                                    }
+                                    item {
+                                        val auditText = remember(agentState.status, agentState.currentStep) {
+                                            ProUnifiedDiagnostics.formatTaskGapAuditReport(context)
+                                        }
+                                        Surface(
+                                            color = Color(0xFF1A1424),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, Color(0xFF5B21B6)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text("مدقق فجوة المهمة (لماذا قصّر الوكيل؟)", fontSize = 11.2.sp, fontWeight = FontWeight.Bold, color = Color(0xFFC4B5FD))
+                                                Text(auditText.take(900), fontSize = 9.6.sp, lineHeight = 13.sp, color = Color(0xFFE2E8F0))
+                                            }
+                                        }
+                                    }
+                                    item {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                            Button(
+                                                onClick = {
+                                                    traceStats = ProBrowserTraceRecorder.getStats(context)
+                                                    humanityMetrics = ProHumanityInspector.analyze(context)
+                                                    val len = ProUnifiedDiagnostics.copyAllReportsToClipboard(context)

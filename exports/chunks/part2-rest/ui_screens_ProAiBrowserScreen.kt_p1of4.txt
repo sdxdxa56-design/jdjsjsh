@@ -1,0 +1,477 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/ProAiBrowserScreen.kt
+// Chunk: 1/4 | Lines: 1-474 (of 1320)
+
+package app.nasaqdeck.android.ui.screens
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import app.nasaqdeck.android.cloud.CloudSyncManager
+import app.nasaqdeck.android.pro.ProAiProviderRouter
+import app.nasaqdeck.android.pro.ProContextDriftInspector
+import app.nasaqdeck.android.pro.ProGeminiClient
+import app.nasaqdeck.android.pro.ProHumanityInspector
+import app.nasaqdeck.android.pro.ProSecretsVault
+import app.nasaqdeck.android.pro.ProUnifiedDiagnostics
+import app.nasaqdeck.android.pro.SecretEntry
+import app.nasaqdeck.android.pro.browser.BrowserAgentRunStatus
+import app.nasaqdeck.android.pro.browser.BrowserDownloadStatus
+import app.nasaqdeck.android.pro.browser.ProBrowserAgentService
+import app.nasaqdeck.android.pro.browser.ProBrowserDownloads
+import app.nasaqdeck.android.pro.browser.ProBrowserManager
+import app.nasaqdeck.android.pro.browser.ProBrowserTraceRecorder
+import app.nasaqdeck.android.ui.theme.*
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+@Composable
+fun ProAiBrowserScreen(
+    onCloseBrowser: (() -> Unit)? = null,
+    onOpenSourceStudy: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        ProBrowserManager.ensureInitialized(context)
+        ProBrowserDownloads.ensureLoaded(context)
+    }
+
+    val tabs by ProBrowserManager.tabsFlow.collectAsState()
+    val activeTabId by ProBrowserManager.activeTabIdFlow.collectAsState()
+    val agentState by ProBrowserManager.agentStateFlow.collectAsState()
+    val chatMessages by ProBrowserManager.chatFlow.collectAsState()
+    val workingMemory by ProBrowserManager.memoryFlow.collectAsState()
+    val downloads by ProBrowserDownloads.downloadsFlow.collectAsState()
+
+    val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
+    var addressInput by remember(activeTab?.id, activeTab?.url) {
+        mutableStateOf(activeTab?.url.orEmpty())
+    }
+    var commandInput by remember { mutableStateOf("") }
+    var panelExpanded by remember { mutableStateOf(false) }
+    var panelTab by remember { mutableIntStateOf(0) } // 0=Chat, 1=Secrets/Identity, 2=Trace Inspector
+    var showTabSwitcher by remember { mutableStateOf(false) }
+    var showDownloadsSheet by remember { mutableStateOf(false) }
+    var showKeyWizard by remember { mutableStateOf(false) }
+    var wizardKeyInput by remember { mutableStateOf("") }
+    var wizardBusy by remember { mutableStateOf(false) }
+    var wizardStatus by remember { mutableStateOf<String?>(null) }
+    val linkedGoogleEmails = remember(showKeyWizard, panelExpanded) {
+        CloudSyncManager.loadLinkedGoogleAccounts(context)
+    }
+    var chromeFullscreen by remember { mutableStateOf(false) }
+    var toastMsg by remember { mutableStateOf<String?>(null) }
+
+    // Secrets & Default Identity inside Browser
+    var secrets by remember { mutableStateOf(ProSecretsVault.loadSecrets(context)) }
+    var defaultIdentityId by remember { mutableStateOf(ProBrowserManager.getDefaultIdentityId(context)) }
+    var autoCapture by remember { mutableStateOf(ProSecretsVault.isAutoCaptureEnabled(context)) }
+    var newAccTitle by remember { mutableStateOf("") }
+    var newAccEmail by remember { mutableStateOf("") }
+    var newAccPass by remember { mutableStateOf("") }
+    var showNewPass by remember { mutableStateOf(false) }
+
+    // Trace Inspector state
+    var traceStats by remember { mutableStateOf(ProBrowserTraceRecorder.getStats(context)) }
+    var humanityMetrics by remember { mutableStateOf(ProHumanityInspector.analyze(context)) }
+    var showTracePreview by remember { mutableStateOf(false) }
+
+    // Auto-refresh trace KPIs when agent status/step changes
+    LaunchedEffect(agentState.currentStep, agentState.status) {
+        traceStats = ProBrowserTraceRecorder.getStats(context)
+        humanityMetrics = ProHumanityInspector.analyze(context)
+        if (panelTab == 1) secrets = ProSecretsVault.loadSecrets(context)
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* optional grant for completion alerts */ }
+
+    fun ensureNotifPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted) notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    fun copyText(label: String, text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        toastMsg = "تم نسخ ($label) ✓"
+    }
+
+    fun runCommand(goal: String) {
+        val clean = goal.trim()
+        if (clean.isBlank()) return
+        ensureNotifPermission()
+        ProBrowserAgentService.startTask(context, clean)
+        commandInput = ""
+        toastMsg = "يعمل الآن في الخلفية — سيصلك إشعار عند الانتهاء 🔔"
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(NasaqObsidian)) {
+        // 1. Chrome-like Navigation & Address Bar (auto-hidden in fullscreen mode for maximum view)
+        AnimatedVisibility(visible = !chromeFullscreen) {
+            Surface(color = NasaqSurface, tonalElevation = 4.dp) {
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        if (onCloseBrowser != null) {
+                            IconButton(
+                                onClick = onCloseBrowser,
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Default.Home, contentDescription = "العودة للتطبيق", tint = NasaqGold, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        IconButton(
+                            onClick = { activeTab?.let { ProBrowserManager.goBack(it.id) } },
+                            enabled = activeTab?.canGoBack == true,
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.ArrowForward, contentDescription = "رجوع", modifier = Modifier.size(17.dp))
+                        }
+                        IconButton(
+                            onClick = { activeTab?.let { ProBrowserManager.reload(it.id) } },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = "تحديث", modifier = Modifier.size(17.dp))
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF0B1220))
+                                .border(1.dp, Color(0xFF475569), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (addressInput.isBlank()) {
+                                Text(
+                                    "ابحث أو اكتب رابط...",
+                                    fontSize = 11.5.sp,
+                                    color = NasaqMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = addressInput,
+                                onValueChange = { addressInput = it },
+                                singleLine = true,
+                                textStyle = LocalTextStyle.current.copy(
+                                    color = Color.White,
+                                    fontSize = 11.5.sp
+                                ),
+                                cursorBrush = SolidColor(NasaqTeal),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardActions = KeyboardActions(
+                                    onGo = { activeTab?.let { ProBrowserManager.navigate(it.id, addressInput) } }
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        // One-tap LIVE in-place Translate Page to Arabic (ZERO reload — keeps sessions alive!)
+                        val isTranslated = activeTab?.let { it.isTranslated || ProBrowserManager.isTranslatedUrl(it.url) } == true
+                        IconButton(
+                            onClick = {
+                                activeTab?.let {
+                                    ProBrowserManager.translateTabToArabic(it.id) { status ->
+                                        toastMsg = status
+                                    }
+                                }
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Translate,
+                                contentDescription = "ترجمة فورية للعربية",
+                                tint = if (isTranslated) Color(0xFF34D399) else NasaqMuted,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+
+                        // Desktop / Mobile toggle
+                        IconButton(
+                            onClick = { activeTab?.let { ProBrowserManager.toggleDesktopMode(it.id) } },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                if (activeTab?.desktopMode == true) Icons.Default.DesktopWindows else Icons.Default.PhoneAndroid,
+                                contentDescription = "وضع الكمبيوتر",
+                                tint = if (activeTab?.desktopMode == true) NasaqGold else NasaqMuted,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+
+                        // Quick AI Key Setup Wizard button
+                        IconButton(
+                            onClick = {
+                                showKeyWizard = !showKeyWizard
+                                showDownloadsSheet = false
+                                showTabSwitcher = false
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Key,
+                                contentDescription = "معالج مفاتيح الذكاء",
+                                tint = if (showKeyWizard) NasaqGold else NasaqMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+
+                        // Universal Downloads Manager button
+                        IconButton(
+                            onClick = {
+                                showDownloadsSheet = !showDownloadsSheet
+                                showKeyWizard = false
+                                showTabSwitcher = false
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            val activeDl = downloads.any { it.status == BrowserDownloadStatus.DOWNLOADING }
+                            Icon(
+                                Icons.Default.Download,
+                                contentDescription = "التنزيلات",
+                                tint = when {
+                                    activeDl -> Color(0xFF34D399)
+                                    showDownloadsSheet -> NasaqTeal
+                                    else -> NasaqMuted
+                                },
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+
+                        // Fullscreen Chrome View Toggle
+                        IconButton(
+                            onClick = {
+                                chromeFullscreen = true
+                                showTabSwitcher = false
+                                showDownloadsSheet = false
+                                showKeyWizard = false
+                                panelExpanded = false
+                                toastMsg = "وضع ملء الشاشة (اضغط الأيقونة العائمة لإظهار الأدوات)"
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Fullscreen,
+                                contentDescription = "ملء الشاشة",
+                                tint = NasaqTeal,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        // Tabs counter button
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .border(1.5.dp, NasaqTeal, RoundedCornerShape(7.dp))
+                                .clickable { showTabSwitcher = !showTabSwitcher },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("${tabs.size}", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = NasaqTeal)
+                        }
+                    }
+
+                    if (activeTab?.isLoading == true) {
+                        LinearProgressIndicator(
+                            progress = { (activeTab.progress / 100f).coerceIn(0.05f, 1f) },
+                            color = NasaqTeal,
+                            trackColor = Color(0xFF1E293B),
+                            modifier = Modifier.fillMaxWidth().height(2.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Multi-Tab Switcher Bar (Expandable)
+        AnimatedVisibility(visible = showTabSwitcher) {
+            Surface(color = Color(0xFF0E1729)) {
+                Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(
+                            "AI Studio" to "https://aistudio.google.com",
+                            "GitHub" to "https://github.com",
+                            "Render" to "https://dashboard.render.com",
+                            "Google" to "https://www.google.com"
+                        ).forEach { (label, url) ->
+                            AssistChip(
+                                onClick = {
+                                    ProBrowserManager.createTab(context, url, switchTo = true, desktopMode = label != "Google")
+                                    showTabSwitcher = false
+                                },
+                                label = { Text("+ $label", fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    tabs.forEach { t ->
+                        val selected = t.id == activeTab?.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) Color(0xFF16323B) else Color(0xFF131D31))
+                                .clickable {
+                                    ProBrowserManager.switchTab(t.id)
+                                    showTabSwitcher = false
+                                }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    t.title.ifBlank { "تبويب" },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) NasaqGold else Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    t.url,
+                                    fontSize = 10.sp,
+                                    color = NasaqMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (t.consoleErrorCount > 0) {
+                                Text("⚠${t.consoleErrorCount}", fontSize = 10.sp, color = Color(0xFFFBBF24), modifier = Modifier.padding(end = 6.dp))
+                            }
+                            IconButton(
+                                onClick = { ProBrowserManager.closeTab(t.id) },
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = Color(0xFFF87171), modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2b. Universal Downloads Manager Sheet (any file from any website + 1-tap SourceStudy bridge)
+        AnimatedVisibility(visible = showDownloadsSheet) {
+            Surface(color = Color(0xFF0C1628)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 240.dp)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("التنزيلات (${downloads.size}) — Downloads/NasaqDeck", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = NasaqTeal)
+                        TextButton(onClick = { showDownloadsSheet = false }, contentPadding = PaddingValues(0.dp)) {
+                            Text("إغلاق", fontSize = 11.sp, color = NasaqMuted)
+                        }
+                    }
+                    if (downloads.isEmpty()) {
+                        Text(
+                            "أي ملف تحمله من أي موقع (ZIP / APK / MP4 / PDF / كود) سيظهر هنا تلقائياً مع زر تحليل مباشر لمستكشف الأكواد.",
+                            fontSize = 11.sp,
+                            color = NasaqMuted
+                        )
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(downloads, key = { it.id }) { dl ->
+                                Surface(
+                                    color = Color(0xFF13203A),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                dl.fileName,
+                                                color = Color.White,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            val stColor = when (dl.status) {
+                                                BrowserDownloadStatus.COMPLETED -> Color(0xFF34D399)
+                                                BrowserDownloadStatus.DOWNLOADING -> NasaqGold
+                                                BrowserDownloadStatus.FAILED -> Color(0xFFF87171)
+                                            }
+                                            Text(
+                                                when (dl.status) {
+                                                    BrowserDownloadStatus.COMPLETED -> ProBrowserDownloads.formatBytes(dl.downloadedBytes)
+                                                    BrowserDownloadStatus.DOWNLOADING -> if (dl.progressPercent >= 0) "${dl.progressPercent}%" else "..."
+                                                    BrowserDownloadStatus.FAILED -> "فشل"
+                                                },
+                                                color = stColor,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }

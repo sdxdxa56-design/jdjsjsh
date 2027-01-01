@@ -1,0 +1,389 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/MediaGalleryScreen.kt
+// Chunk: 3/4 | Lines: 1003-1388 (of 1608)
+
+                                    Icon(Icons.Default.VideoLibrary, null, tint = NasaqTeal, modifier = Modifier.size(40.dp))
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("يدعم MKV • MP4 • AVI • MOV • FLV • TS • 4K", color = NasaqMuted, fontSize = 12.sp)
+                                    Spacer(Modifier.height(8.dp))
+                                    Button(onClick = { videoPicker.launch("video/*") }) {
+                                        Text("اختيار فيديو")
+                                    }
+                                }
+                            }
+                        }
+
+                        playerErrorText?.let { err ->
+                            Text(err, color = Color(0xFFF87171), fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+
+                        // Compact MX-Player Quick Toolbar
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp)
+                        ) {
+                            item {
+                                AssistChip(
+                                    onClick = { showSpeedDialog = true },
+                                    label = { Text("${playbackSpeed}x", fontSize = 11.sp) },
+                                    leadingIcon = { Icon(Icons.Default.Speed, null, Modifier.size(15.dp)) }
+                                )
+                            }
+                            item {
+                                AssistChip(
+                                    onClick = { isMuted = !isMuted },
+                                    label = { Text(if (isMuted) "صامت" else "الصوت", fontSize = 11.sp) },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                            null,
+                                            Modifier.size(15.dp),
+                                            tint = if (isMuted) Color(0xFFF87171) else NasaqTeal
+                                        )
+                                    }
+                                )
+                            }
+                            item {
+                                AssistChip(
+                                    onClick = { nightModeEnabled = !nightModeEnabled },
+                                    label = { Text(if (nightModeEnabled) "ليلي ✓" else "الوضع الليلي", fontSize = 11.sp) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.DarkMode,
+                                            null,
+                                            Modifier.size(15.dp),
+                                            tint = if (nightModeEnabled) NasaqGold else NasaqMuted
+                                        )
+                                    }
+                                )
+                            }
+                            item {
+                                AssistChip(
+                                    onClick = { showTracksDialog = true },
+                                    label = { Text("الترجمة والصوت", fontSize = 11.sp) },
+                                    leadingIcon = { Icon(Icons.Default.Subtitles, null, Modifier.size(15.dp)) }
+                                )
+                            }
+                            item {
+                                AssistChip(
+                                    onClick = {
+                                        keepPlayingInBackground = !keepPlayingInBackground
+                                        seekToastText = if (keepPlayingInBackground) "تشغيل الصوت بالخلفية: مفعّل" else "إيقاف عند التصغير: مفعّل"
+                                    },
+                                    label = { Text(if (keepPlayingInBackground) "بالخلفية ✓" else "بالخلفية", fontSize = 11.sp) },
+                                    leadingIcon = { Icon(Icons.Default.Headphones, null, Modifier.size(15.dp)) }
+                                )
+                            }
+                        }
+                    }
+
+                    // Sleep / Auto-Lock Timer Card
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = NasaqSurface),
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Timer, null, tint = NasaqGold)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("مؤقت إغلاق الهاتف التلقائي", fontWeight = FontWeight.Bold)
+                                    }
+                                    if (sleepTimerActive) {
+                                        Text(
+                                            String.format(Locale.US, "%02d:%02d", sleepSecondsRemaining / 60, sleepSecondsRemaining % 60),
+                                            color = NasaqTeal,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 18.sp
+                                        )
+                                    }
+                                }
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(15, 30, 45, 60).forEach { mins ->
+                                        OutlinedButton(
+                                            onClick = {
+                                                sleepSecondsRemaining = mins * 60
+                                                sleepTimerActive = true
+                                                lockResultMessage = null
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                                        ) {
+                                            Text("${mins}د", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = customMinutesText,
+                                        onValueChange = { customMinutesText = it.filter(Char::isDigit).take(3) },
+                                        label = { Text("دقائق مخصصة") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val mins = customMinutesText.toIntOrNull()?.coerceIn(1, 360) ?: 30
+                                            sleepSecondsRemaining = mins * 60
+                                            sleepTimerActive = true
+                                            lockResultMessage = null
+                                        }
+                                    ) {
+                                        Text(if (sleepTimerActive) "إعادة ضبط" else "تفعيل المؤقت")
+                                    }
+                                    if (sleepTimerActive) {
+                                        TextButton(onClick = { sleepTimerActive = false; sleepSecondsRemaining = 0 }) {
+                                            Text("إلغاء", color = Color(0xFFF87171))
+                                        }
+                                    }
+                                }
+
+                                val canLock = LockHelper.canLockAutomatically(context)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        if (canLock) "صلاحية القفل التلقائي مفعّلة ✓" else "تفعيل صلاحية قفل الشاشة التلقائي",
+                                        color = if (canLock) Color(0xFF34D399) else NasaqGold,
+                                        fontSize = 12.sp
+                                    )
+                                    if (!canLock) {
+                                        TextButton(onClick = { LockHelper.openLockPermissionSettings(context) }) {
+                                            Text("تفعيل الآن")
+                                        }
+                                    }
+                                }
+
+                                lockResultMessage?.let { msg ->
+                                    Text(msg, color = NasaqTeal, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                    }
+
+                    // Device Videos Library with search, share & delete
+                    val allVideos = mediaItems.filter { it.isVideo }
+                    val filteredVideos = if (videoSearchQuery.isBlank()) allVideos
+                    else allVideos.filter {
+                        it.title.contains(videoSearchQuery, ignoreCase = true) ||
+                            it.folder.contains(videoSearchQuery, ignoreCase = true)
+                    }
+
+                    if (allVideos.isNotEmpty()) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("فيديوهات الجهاز (${filteredVideos.size})", fontWeight = FontWeight.Bold)
+                                TextButton(onClick = { videoPicker.launch("video/*") }) { Text("فتح ملف") }
+                            }
+                            OutlinedTextField(
+                                value = videoSearchQuery,
+                                onValueChange = { videoSearchQuery = it },
+                                label = { Text("ابحث بالاسم أو المجلد...") },
+                                leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(18.dp)) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        items(filteredVideos.take(60), key = { it.uri.toString() }) { vid ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = NasaqSurfaceAlt),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedVideoUri = vid.uri
+                                        selectedVideoTitle = vid.title
+                                        externalSubtitleUri = null
+                                        externalSubtitleName = ""
+                                        playerErrorText = null
+                                        NasaqStorage.saveCheckpoint(
+                                            context,
+                                            ResumeCheckpoint("video", vid.title, vid.uri.toString(), 0L)
+                                        )
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF0F172A)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, null, tint = NasaqTeal)
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(vid.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                                        val meta = buildString {
+                                            if (vid.durationMs > 0L) append(formatDuration(vid.durationMs))
+                                            if (vid.sizeBytes > 0L) {
+                                                if (isNotEmpty()) append(" • ")
+                                                append(formatFileSize(vid.sizeBytes))
+                                            }
+                                            if (vid.folder.isNotBlank()) {
+                                                if (isNotEmpty()) append(" • ")
+                                                append(vid.folder)
+                                            }
+                                        }
+                                        if (meta.isNotBlank()) {
+                                            Text(meta, fontSize = 11.sp, color = NasaqMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    IconButton(onClick = { shareMediaUri(context, vid.uri, "video/*") }) {
+                                        Icon(Icons.Default.Share, contentDescription = "مشاركة", tint = NasaqMuted, modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(onClick = { deleteCandidate = vid }) {
+                                        Icon(Icons.Default.Delete, contentDescription = "حذف", tint = Color(0xFFF87171), modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "private" -> {
+                    item {
+                        Card(colors = CardDefaults.cardColors(containerColor = NasaqSurface), shape = RoundedCornerShape(18.dp)) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Lock, null, tint = NasaqGold)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("المجلد الخاص المحمي برمز PIN", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                }
+
+                                if (savedPin.isBlank()) {
+                                    Text("عيّن رمز PIN من 4 أرقام لقفل فيديوهاتك الخاصة داخل مساحة التطبيق المعزولة (لا تظهر في المعرض العام).", color = NasaqMuted, fontSize = 12.sp)
+                                    OutlinedTextField(
+                                        value = pinInput,
+                                        onValueChange = { pinInput = it.filter(Char::isDigit).take(4) },
+                                        label = { Text("رمز PIN جديد (4 أرقام)") },
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = pinConfirmInput,
+                                        onValueChange = { pinConfirmInput = it.filter(Char::isDigit).take(4) },
+                                        label = { Text("تأكيد رمز PIN") },
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    pinError?.let { Text(it, color = Color(0xFFF87171), fontSize = 12.sp) }
+                                    Button(
+                                        onClick = {
+                                            when {
+                                                pinInput.length != 4 -> pinError = "أدخل 4 أرقام بالضبط."
+                                                pinInput != pinConfirmInput -> pinError = "الرمزان غير متطابقين."
+                                                else -> {
+                                                    vaultPrefs.edit().putString(KEY_VAULT_PIN, pinInput).apply()
+                                                    savedPin = pinInput
+                                                    vaultUnlocked = true
+                                                    pinInput = ""
+                                                    pinConfirmInput = ""
+                                                    pinError = null
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("تعيين الرمز وفتح المجلد الخاص")
+                                    }
+                                } else if (!vaultUnlocked) {
+                                    Text("أدخل رمز PIN المكون من 4 أرقام للوصول إلى الفيديوهات الخاصة.", color = NasaqMuted, fontSize = 12.sp)
+                                    OutlinedTextField(
+                                        value = pinInput,
+                                        onValueChange = { pinInput = it.filter(Char::isDigit).take(4) },
+                                        label = { Text("رمز PIN") },
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    pinError?.let { Text(it, color = Color(0xFFF87171), fontSize = 12.sp) }
+                                    Button(
+                                        onClick = {
+                                            if (pinInput == savedPin) {
+                                                vaultUnlocked = true
+                                                pinInput = ""
+                                                pinError = null
+                                                refreshPrivateVideos()
+                                            } else {
+                                                pinError = "رمز PIN غير صحيح."
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("فتح المجلد")
+                                    }
+                                } else {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = { privateVideoImporter.launch(arrayOf("video/*")) },
+                                            enabled = !importingPrivate,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(Icons.Default.Add, null, Modifier.size(17.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(if (importingPrivate) "جاري النسخ..." else "استيراد فيديو للخاص")
+                                        }
+                                        OutlinedButton(onClick = { vaultUnlocked = false }) {
+                                            Text("قفل الآن")
+                                        }
+                                    }
+                                    if (privateVideos.isEmpty()) {
+                                        Text("المجلد الخاص فارغ. اضغط «استيراد فيديو للخاص» لإضافة ملف محمي.", color = NasaqMuted, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (vaultUnlocked) {
+                        items(privateVideos, key = { it.absolutePath }) { file ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = NasaqSurfaceAlt),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedVideoUri = Uri.fromFile(file)
+                                        selectedVideoTitle = file.name.substringAfter('_', file.name)
+                                        externalSubtitleUri = null
+                                        externalSubtitleName = ""
+                                        mode = "video"
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.Lock, null, tint = NasaqGold, modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {

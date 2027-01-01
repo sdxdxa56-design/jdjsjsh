@@ -1,0 +1,449 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/VoiceMemoScreen.kt
+// Chunk: 2/3 | Lines: 566-1011 (of 1235)
+
+            chunks.forEachIndexed { idx, line ->
+                val start = idx * stepMs
+                val end = start + stepMs - 100L
+                appendLine(idx + 1)
+                appendLine("${formatSrtTimestamp(start)} --> ${formatSrtTimestamp(end.coerceAtLeast(start + 500L))}")
+                appendLine(line)
+                appendLine()
+            }
+        }
+        runCatching {
+            val outDir = File(context.filesDir, "NasaqDeck").apply { mkdirs() }
+            val safeName = "memo_${memo.id.take(8)}.srt"
+            val f = File(outDir, safeName)
+            f.writeText(srt, Charsets.UTF_8)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(shareIntent, "تصدير ملف ترجمة .srt"))
+            statusMsg = "تم تصدير $safeName (${chunks.size} مقطع) ✓"
+            isErrorMsg = false
+        }.onFailure { err ->
+            statusMsg = "تعذر تصدير .srt: ${err.localizedMessage}"
+            isErrorMsg = true
+        }
+    }
+
+    fun formatHeuristicSpeakers(text: String): String {
+        val parts = text.split(Regex("\\n+|(?<=[.؟!])\\s+")).map { it.trim() }.filter { it.isNotBlank() }
+        if (parts.size <= 1) return text
+        return parts.mapIndexed { idx, line ->
+            val spk = if (idx % 2 == 0) "متحدث 1" else "متحدث 2"
+            "$spk: $line"
+        }.joinToString("\n")
+    }
+
+    Scaffold(
+        containerColor = NasaqObsidian,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("المفكرة الصوتية المحلية", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("تسجيل صوت حقيقي (.m4a) + تحويل لنص • بدون سحابة", fontSize = 10.sp, color = Color(0xFF34D399))
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = {
+                        stopAnyRecording(saveAudio = false)
+                        stopPlayback()
+                        onBack()
+                    }) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "رجوع", tint = NasaqTeal)
+                    }
+                },
+                actions = {
+                    if (memos.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                val allText = memos.joinToString("\n\n──────────\n\n") { m ->
+                                    "العنوان: ${m.title}\nالتصنيف: ${m.category} | التاريخ: ${dateFmt.format(Date(m.createdAtMs))}\n\n${m.body}"
+                                }
+                                shareText("مذكرات نَسَق دِك الصوتية", allText)
+                            }
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = "تصدير الكل", tint = NasaqGold)
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = NasaqSurface)
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0A241E)),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Lock, null, tint = Color(0xFF34D399), modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "خصوصية كاملة: التسجيلات الصوتية (.m4a) والمذكرات النصية تُحفظ داخل ذاكرة التطبيق بالهاتف فقط بدون أي رفع سحابي.",
+                            fontSize = 11.sp,
+                            color = Color(0xFFA7F3D0),
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = NasaqSurface),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            if (isRecording) Color(0xFFEF4444) else Color(0xFF1E293B),
+                            RoundedCornerShape(20.dp)
+                        )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                if (editingMemoId != null) "تعديل مذكرة محفوظة" else "تسجيل مذكرة جديدة",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = Color.White
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(
+                                    selected = langCode == "ar-SA",
+                                    onClick = { if (!isRecording) langCode = "ar-SA" },
+                                    label = { Text("عربي", fontSize = 11.sp) }
+                                )
+                                FilterChip(
+                                    selected = langCode == "en-US",
+                                    onClick = { if (!isRecording) langCode = "en-US" },
+                                    label = { Text("EN", fontSize = 11.sp) }
+                                )
+                            }
+                        }
+
+                        // Recording mode switcher
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = recordMode == "audio",
+                                onClick = { if (!isRecording) recordMode = "audio" },
+                                label = { Text("تسجيل صوتي محلي (يعمل دائماً)", fontSize = 10.5.sp) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = recordMode == "speech",
+                                onClick = { if (!isRecording) recordMode = "speech" },
+                                label = { Text("إملاء → نص", fontSize = 10.5.sp) }
+                            )
+                        }
+
+                        // Big pulsing record button
+                        Box(
+                            modifier = Modifier
+                                .size(82.dp)
+                                .scale(if (isRecording) (micScale + micLevel * 0.08f) else 1f)
+                                .background(
+                                    if (isRecording) Color(0xFFDC2626) else NasaqTeal,
+                                    CircleShape
+                                )
+                                .clickable { toggleRecord() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                if (isRecording) Icons.Default.Stop else Icons.Default.Mic,
+                                contentDescription = if (isRecording) "إيقاف التسجيل" else "بدء التسجيل",
+                                tint = if (isRecording) Color.White else Color(0xFF041311),
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
+
+                        if (isRecording) {
+                            LinearProgressIndicator(
+                                progress = { micLevel.coerceIn(0.06f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth(0.7f)
+                                    .height(6.dp),
+                                color = Color(0xFFEF4444),
+                                trackColor = Color(0xFF1E293B)
+                            )
+                        }
+
+                        val mins = elapsedSec / 60
+                        val secs = elapsedSec % 60
+                        Text(
+                            if (isRecording) {
+                                if (recordMode == "audio") "جاري تسجيل الصوت... %02d:%02d — اضغط للإيقاف".format(mins, secs)
+                                else "جاري الاستماع للإملاء... %02d:%02d — اضغط للإيقاف".format(mins, secs)
+                            } else {
+                                if (recordMode == "audio") "اضغط الميكروفون لتسجيل مقطع صوتي محلي (بدون إنترنت)"
+                                else "اضغط الميكروفون للتحدث وتحويل الكلام مباشرةً لنص"
+                            },
+                            color = if (isRecording) Color(0xFFFCA5A5) else NasaqMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+
+                        // Instant status/error feedback right under the mic button so the user ALWAYS sees it
+                        statusMsg?.let { msg ->
+                            Surface(
+                                color = if (isErrorMsg) Color(0xFF3F131A) else Color(0xFF0A2A22),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    msg,
+                                    color = if (isErrorMsg) Color(0xFFFCA5A5) else Color(0xFF34D399),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+
+                        // Preview recorded local draft audio right before saving
+                        if (draftAudioPath.isNotBlank() && File(draftAudioPath).exists()) {
+                            Surface(
+                                color = Color(0xFF0F292E),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        "مقطع صوتي جاهز للحفظ (${(File(draftAudioPath).length() / 1024L).coerceAtLeast(1L)} KB)",
+                                        color = Color(0xFF5EEAD4),
+                                        fontSize = 11.sp
+                                    )
+                                    Row {
+                                        IconButton(onClick = { playAudioFile("__draft__", draftAudioPath) }) {
+                                            Icon(
+                                                if (playingMemoId == "__draft__") Icons.Default.Stop else Icons.Default.PlayArrow,
+                                                contentDescription = "تشغيل المعاينة",
+                                                tint = Color(0xFF34D399)
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            stopPlayback()
+                                            runCatching { File(draftAudioPath).delete() }
+                                            draftAudioPath = ""
+                                        }) {
+                                            Icon(Icons.Default.DeleteOutline, "حذف المقطع", tint = Color(0xFFF87171))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (livePartial.isNotBlank()) {
+                            Surface(
+                                color = Color(0xFF0F292E),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    "«$livePartial»",
+                                    color = NasaqTeal,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = draftTitle,
+                                onValueChange = { draftTitle = it },
+                                label = { Text("عنوان المذكرة") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    stopAnyRecording(saveAudio = false)
+                                    launchSystemSpeechFallback()
+                                },
+                                modifier = Modifier.align(Alignment.CenterVertically)
+                            ) {
+                                Text("إدخال بديل", fontSize = 11.sp, color = NasaqGold)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            categories.take(4).forEach { cat ->
+                                FilterChip(
+                                    selected = draftCategory == cat,
+                                    onClick = { draftCategory = cat },
+                                    label = { Text(cat, fontSize = 10.sp) }
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            categories.drop(4).forEach { cat ->
+                                FilterChip(
+                                    selected = draftCategory == cat,
+                                    onClick = { draftCategory = cat },
+                                    label = { Text(cat, fontSize = 10.sp) }
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = draftBody,
+                            onValueChange = { draftBody = it },
+                            label = { Text("ملاحظة نصية / نص مُفرّغ (اختياري مع التسجيل الصوتي)") },
+                            minLines = 3,
+                            maxLines = 8,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                enabled = draftBody.isNotBlank() || draftAudioPath.isNotBlank(),
+                                onClick = {
+                                    val defaultTitle = if (draftAudioPath.isNotBlank()) "تسجيل صوتي ${dateFmt.format(Date())}" else "مذكرة صوتية"
+                                    val titleClean = draftTitle.trim().ifBlank {
+                                        draftBody.trim().split(Regex("\\s+")).take(5).joinToString(" ").ifBlank { defaultTitle }
+                                    }
+                                    val now = System.currentTimeMillis()
+                                    val updated = if (editingMemoId != null) {
+                                        memos.map { m ->
+                                            if (m.id == editingMemoId) {
+                                                m.copy(
+                                                    title = titleClean,
+                                                    category = draftCategory,
+                                                    body = draftBody.trim(),
+                                                    languageCode = langCode,
+                                                    audioPath = draftAudioPath.ifBlank { m.audioPath }
+                                                )
+                                            } else m
+                                        }
+                                    } else {
+                                        listOf(
+                                            LocalVoiceMemo(
+                                                id = UUID.randomUUID().toString(),
+                                                title = titleClean,
+                                                category = draftCategory,
+                                                body = draftBody.trim(),
+                                                languageCode = langCode,
+                                                durationSec = elapsedSec,
+                                                createdAtMs = now,
+                                                audioPath = draftAudioPath
+                                            )
+                                        ) + memos
+                                    }
+                                    memos = updated
+                                    LocalVoiceMemoStore.save(context, updated)
+                                    stopPlayback()
+                                    draftTitle = ""
+                                    draftBody = ""
+                                    draftAudioPath = ""
+                                    editingMemoId = null
+                                    elapsedSec = 0
+                                    statusMsg = "تم حفظ المذكرة محلياً داخل التطبيق ✓ (لا يوجد رفع سحابي)"
+                                    isErrorMsg = false
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = NasaqTeal, contentColor = Color(0xFF041311)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Save, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(if (editingMemoId != null) "حفظ التعديل" else "حفظ في الهاتف", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                            if (draftBody.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = { copyToClipboard("Voice Memo", draftBody) }
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, "نسخ", tint = NasaqGold, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            if (draftBody.isNotBlank() || draftAudioPath.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        stopPlayback()
+                                        draftTitle = ""
+                                        draftBody = ""
+                                        draftAudioPath = ""
+                                        editingMemoId = null
+                                        elapsedSec = 0
+                                    }
+                                ) {
+                                    Icon(Icons.Default.Clear, "مسح", tint = Color(0xFFF87171), modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Smart Recorder (VAD), Offline STT Toggle & Pocket Memory Daily Summary Card
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0E1B2E)),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Color(0xFF1E3A5F), RoundedCornerShape(16.dp))
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("⚡ أدوات المفكرة الذكية", color = NasaqTeal, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("المسجّل الذكي (إيقاف تلقائي بعد 4ث سكوت)", color = Color.White, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = smartVadEnabled, onCheckedChange = { smartVadEnabled = it })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("تفضيل تحويل نص أوفلاين (EXTRA_PREFER_OFFLINE)", color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = preferOfflineStt, onCheckedChange = { preferOfflineStt = it })
+                        }
+                        Text(
+                            "ملاحظة صريحة: حزمة Whisper المحلية (150–480MB) غير مدمجة داخل الـ APK لئلا يتضخم حجم التطبيق؛ يعمل تحويل النص عبر محرك النظام العربي وتقسيم المتحدثين حسب الوقفات.",
+                            color = NasaqMuted,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp

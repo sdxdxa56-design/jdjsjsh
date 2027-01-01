@@ -1,0 +1,194 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/AccountSyncScreen.kt
+// Chunk: 2/2 | Lines: 449-639 (of 639)
+
+                                        contentPadding = PaddingValues(horizontal = 6.dp)
+                                    ) { Text("افتراضي", fontSize = 10.5.sp, color = NasaqGold) }
+                                }
+                                IconButton(
+                                    onClick = { linkedAccounts = CloudSyncManager.removeLinkedGoogleAccount(context, acc.email) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, null, tint = Color(0xFFF87171), modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Card 2: Google Drive appDataFolder Full Sync
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = NasaqSurface),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.CloudDone, null, tint = NasaqGold)
+                        Spacer(Modifier.width(8.dp))
+                        Text("مساحة Google Drive الخاصة (appDataFolder)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    }
+                    Text(
+                        "تُحفظ محادثات الذكاء، الذاكرة المشتركة، التبويبات، المهام، إعدادات النموذج، المذكرات النصية، قائمة حسابات Google، ومفاتيح API والخزنة (حسب اختيارك) داخل مساحة Drive الخاصة بك وحدك.",
+                        color = NasaqMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "تضمين مفاتيح API وكلمات السر المحفوظة",
+                            fontSize = 12.sp,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = includeSecrets,
+                            onCheckedChange = {
+                                includeSecrets = it
+                                CloudSyncManager.setIncludeSecretsEnabled(context, it)
+                            }
+                        )
+                    }
+                    OutlinedTextField(
+                        value = backupPassphrase,
+                        onValueChange = { backupPassphrase = it },
+                        label = { Text("كلمة مرور تشفير النسخة (اختياري — AES-256-GCM)", fontSize = 11.sp) },
+                        singleLine = true,
+                        visualTransformation = if (showBackupPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showBackupPass = !showBackupPass }) {
+                                Icon(if (showBackupPass) Icons.Default.VisibilityOff else Icons.Default.Visibility, null)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "ملاحظة صادقة: لأسباب أمان نظام أندرويد وGoogle، لا يمكن نسخ جلسات الكوكيز المسجّلة داخل مواقع الطرف الثالث أو تسجيل دخول Google عبر إعادة التثبيت؛ تُستعاد جميع مفاتيحك وإعداداتك ومحادثاتك وتبويباتك وحساباتك المحفوظة فوراً عند دخولك بنفس الحساب.",
+                        color = Color(0xFFFBBF24),
+                        fontSize = 10.5.sp,
+                        lineHeight = 15.sp
+                    )
+
+                    if (googleAcc == null) {
+                        Button(
+                            onClick = {
+                                runCatching { googleSignInLauncher.launch(CloudSyncManager.getGoogleSignInIntent(context)) }
+                                    .onFailure { statusText = "تعذر فتح تسجيل دخول Google: ${it.localizedMessage}" }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.AddToDrive, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("ربط Google Drive الشخصي")
+                        }
+                    } else {
+                        Text("مرتبط بحساب Drive: ${googleAcc?.email}", color = Color(0xFF34D399), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        if (lastSyncMs > 0L) {
+                            val fmt = remember { SimpleDateFormat("yyyy/MM/dd hh:mm a", Locale("ar")) }
+                            Text("آخر مزامنة: ${fmt.format(Date(lastSyncMs))}", color = NasaqMuted, fontSize = 11.sp)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = !working,
+                                onClick = {
+                                    working = true
+                                    statusText = "جاري حفظ النسخة الكاملة في Google Drive..."
+                                    scope.launch {
+                                        val res = CloudSyncManager.backupToGoogleDrive(
+                                            context = context,
+                                            includeSecrets = includeSecrets,
+                                            passphrase = backupPassphrase
+                                        )
+                                        working = false
+                                        statusText = res.message
+                                        lastSyncMs = CloudSyncManager.getLastSyncTimestamp(context)
+                                        res.recoveryIntent?.let { driveConsentLauncher.launch(it) }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.CloudUpload, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("رفع نسخة كاملة", fontSize = 11.5.sp)
+                            }
+                            OutlinedButton(
+                                enabled = !working,
+                                onClick = {
+                                    working = true
+                                    statusText = "جاري استعادة البيانات من Google Drive..."
+                                    scope.launch {
+                                        val res = CloudSyncManager.restoreFromGoogleDrive(
+                                            context = context,
+                                            passphrase = backupPassphrase
+                                        )
+                                        working = false
+                                        statusText = res.message
+                                        lastSyncMs = CloudSyncManager.getLastSyncTimestamp(context)
+                                        linkedAccounts = CloudSyncManager.loadLinkedGoogleAccounts(context)
+                                        res.recoveryIntent?.let { driveConsentLauncher.launch(it) }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.CloudDownload, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("استعادة", fontSize = 11.5.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        statusText?.let { msg ->
+            item {
+                Text(msg, color = NasaqTeal, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
+            }
+        }
+        // Card 3: APK Signing SHA-1 Fingerprint (for Firebase Console Google Sign-In setup)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1F2E)),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Fingerprint, null, tint = NasaqGold, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("بصمة توقيع التطبيق SHA-1 (لإعداد Firebase)", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color.White)
+                    }
+                    Text(
+                        appSha1,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = NasaqTeal,
+                        lineHeight = 16.sp
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("NasaqDeck SHA-1", appSha1))
+                            statusText = "تم نسخ بصمة SHA-1 للحافظة ✓"
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(16.dp), tint = NasaqGold)
+                        Spacer(Modifier.width(6.dp))
+                        Text("نسخ بصمة SHA-1 لإضافتها في Firebase", color = NasaqGold, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(20.dp)) }
+    }
+}
+

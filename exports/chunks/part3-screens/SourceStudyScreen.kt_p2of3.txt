@@ -1,0 +1,454 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/SourceStudyScreen.kt
+// Chunk: 2/3 | Lines: 525-975 (of 1295)
+
+    val filesPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            isImporting = true
+            scope.launch {
+                val res = importIndividualSourceFiles(context, uris)
+                val merged = (importedFiles + res.files)
+                    .associateBy { it.path }
+                    .values
+                    .sortedBy { it.path.lowercase() }
+                    .take(SourceStudyGuard.MAX_FILES)
+                importedFiles = merged
+                if (selectedFilePath == null) selectedFilePath = merged.firstOrNull()?.path
+                statusMessage = res.statusMessage
+                isBinaryWarning = res.rejectedBinaryWarning
+                auditEntries = (res.auditEntries + auditEntries).take(200)
+                lastImportLabel = res.sourceLabel
+                isImporting = false
+                if (res.rejectedBinaryWarning && res.files.isEmpty()) activeTab = 3
+            }
+        }
+    }
+
+    // Auto-import file handed over from Browser Download Manager ("تحليل في مستكشف الأكواد")
+    LaunchedEffect(Unit) {
+        val pendingUri = ProBrowserDownloads.consumePendingSourceStudyUri() ?: return@LaunchedEffect
+        isImporting = true
+        val res = if (looksLikeZipUri(context, pendingUri)) {
+            importSourceZip(context, pendingUri)
+        } else {
+            importIndividualSourceFiles(context, listOf(pendingUri))
+        }
+        selectedFolder = "الكل"
+        importedFiles = res.files
+        selectedFilePath = res.files.firstOrNull()?.path
+        statusMessage = "من مدير التنزيلات: ${res.statusMessage}"
+        isBinaryWarning = res.rejectedBinaryWarning
+        auditEntries = res.auditEntries
+        lastImportLabel = res.sourceLabel
+        isImporting = false
+        activeTab = if (res.rejectedBinaryWarning && res.files.isEmpty()) 3 else 0
+    }
+
+    fun askAiStudy(promptToSend: String) {
+        val clean = promptToSend.trim()
+        if (clean.isBlank() || isAskingAi) return
+        if (importedFiles.isEmpty()) {
+            statusMessage = "استورد ملفات مشروع مفتوح المصدر أو أرشيف ZIP نصي أولاً ليقوم الذكاء بشرحه."
+            isBinaryWarning = false
+            return
+        }
+        val preferredModel = ProAiStorage.getSelectedModel(context)
+        chatMessages = chatMessages + StudyChatItem(isUser = true, text = clean)
+        questionText = ""
+        isAskingAi = true
+
+        scope.launch {
+            val sysPrompt = """
+                أنت مهندس برمجيات ومدرّس تقني تساعد المستخدم على فهم الأكواد المصدرية **مفتوحة المصدر** فقط بغرض التعلّم وتصميم تطبيقاته الخاصة مستقبلاً بطريقة نظيفة وآمنة.
+                أجب بالعربية الواضحة والمنظمة، واشرح البنية المعمارية ودور الملفات والصلاحيات والمكتبات، وقدّم خطوات عملية مقترحة لبناء ميزة مشابهة من الصفر.
+                لا تخترع ملفات غير موجودة في المقاطع المرسلة.
+            """.trimIndent()
+
+            val userPayload = buildStudyContextForAi(importedFiles, summary, clean)
+            val result = withContext(Dispatchers.IO) {
+                ProAiProviderRouter.generate(
+                    context = context,
+                    preferredModel = preferredModel,
+                    systemInstruction = sysPrompt,
+                    userPrompt = userPayload,
+                    screenshotBase64 = null,
+                    geminiHistory = null,
+                    temperature = 0.25,
+                    maxOutputTokens = 1600
+                )
+            }
+
+            chatMessages = if (result.ok) {
+                chatMessages + StudyChatItem(
+                    isUser = false,
+                    text = result.replyText,
+                    meta = "${result.usedModel} · ${result.usedKeyLabel}"
+                )
+            } else {
+                chatMessages + StudyChatItem(
+                    isUser = false,
+                    text = "تعذر الحصول على رد الذكاء: ${result.errorMessage ?: "تأكد من إضافة مفتاح API في إعدادات الذكي Pro."}",
+                    meta = "خطأ اتصال"
+                )
+            }
+            isAskingAi = false
+        }
+    }
+
+    Scaffold(
+        containerColor = NasaqObsidian,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("مستكشف الأكواد المفتوحة للتعلّم", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("تحليل المشاريع النصية مفتوحة المصدر فقط", fontSize = 11.sp, color = NasaqMuted)
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "رجوع", tint = NasaqTeal)
+                    }
+                },
+                actions = {
+                    if (importedFiles.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                importedFiles = emptyList()
+                                selectedFilePath = null
+                                chatMessages = emptyList()
+                                searchQuery = ""
+                                statusMessage = "تم تفريغ المشروع المستورد من الذاكرة."
+                                isBinaryWarning = false
+                            }
+                        ) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = "مسح", tint = Color(0xFFF87171))
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = NasaqSurface)
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Educational Boundary & Import Controls
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF102433)),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Shield, null, tint = NasaqTeal, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "تحليل تعليمي للأكواد مفتوحة المصدر فقط (يرفض APK / DEX / SO / JAR)",
+                            fontSize = 11.sp,
+                            color = Color(0xFFBAE6FD),
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            enabled = !isImporting,
+                            onClick = {
+                                zipPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = NasaqTeal, contentColor = Color(0xFF041311)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.FolderZip, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("استيراد ZIP مصدري", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            enabled = !isImporting,
+                            onClick = { filesPicker.launch(arrayOf("*/*")) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(16.dp), tint = NasaqGold)
+                            Spacer(Modifier.width(5.dp))
+                            Text("إضافة ملفات نصية", fontSize = 11.sp, color = NasaqGold)
+                        }
+                    }
+                    if (isImporting) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = NasaqTeal)
+                    }
+                }
+            }
+
+            statusMessage?.let { msg ->
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isBinaryWarning) Color(0xFF3B1D1D) else Color(0xFF102A24)
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            if (isBinaryWarning) Icons.Default.WarningAmber else Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = if (isBinaryWarning) Color(0xFFFCA5A5) else NasaqTeal,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            msg,
+                            color = if (isBinaryWarning) Color(0xFFFECACA) else Color(0xFFD1FAE5),
+                            fontSize = 11.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // Inner 4 Tabs
+            TabRow(
+                selectedTabIndex = activeTab,
+                containerColor = NasaqSurface,
+                contentColor = NasaqTeal
+            ) {
+                Tab(
+                    selected = activeTab == 0,
+                    onClick = { activeTab = 0 },
+                    text = { Text("الملخص", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                )
+                Tab(
+                    selected = activeTab == 1,
+                    onClick = { activeTab = 1 },
+                    text = { Text("الملفات", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                )
+                Tab(
+                    selected = activeTab == 2,
+                    onClick = { activeTab = 2 },
+                    text = { Text("الذكي", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                )
+                Tab(
+                    selected = activeTab == 3,
+                    onClick = { activeTab = 3 },
+                    text = {
+                        Text(
+                            if (auditEntries.any { it.status == "REJECTED_BINARY" || it.status == "ERROR" }) "الفاحص !" else "الفاحص",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (auditEntries.any { it.status == "REJECTED_BINARY" || it.status == "ERROR" }) Color(0xFFFCA5A5) else Color.Unspecified
+                        )
+                    }
+                )
+            }
+
+            when (activeTab) {
+                0 -> {
+                    if (importedFiles.isEmpty()) {
+                        EmptyStudyPlaceholder()
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            item {
+                                val totalLines = importedFiles.sumOf { it.linesCount }
+                                val totalKb = (importedFiles.sumOf { it.sizeBytes } / 1024).coerceAtLeast(1)
+                                SummaryCard(
+                                    title = "إحصائيات المشروع النصي",
+                                    icon = Icons.Default.Layers,
+                                    tint = NasaqTeal,
+                                    itemsList = listOf(
+                                        "عدد الملفات المستوردة: ${importedFiles.size} (الحد الآمن ${SourceStudyGuard.MAX_FILES})",
+                                        "إجمالي الأسطر التقريبي: $totalLines سطر",
+                                        "الحجم النصي الكلي: ~$totalKb KB"
+                                    )
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Button(
+                                    onClick = {
+                                        val brief = buildString {
+                                            append("المصدر: ${lastImportLabel.ifBlank { "مشروع مستورد" }} | ")
+                                            append("الملفات (${importedFiles.size}): ${importedFiles.take(18).joinToString(", ") { it.path }}")
+                                            if (summary.permissions.isNotEmpty()) append(" | الصلاحيات: ${summary.permissions.take(10).joinToString(", ")}")
+                                            if (summary.dependencies.isNotEmpty()) append(" | المكتبات: ${summary.dependencies.take(8).joinToString(", ")}")
+                                        }.take(950)
+                                        val session = ProAiStorage.getOrCreateActiveSession(context)
+                                        ProAiStorage.updateSessionWorkingMemory(
+                                            context,
+                                            session.id,
+                                            mapOf("ملخص_تحليل_الأكواد" to brief)
+                                        )
+                                        ProBrowserManager.updateMemory(mapOf("ملخص_تحليل_الأكواد" to brief))
+                                        statusMessage = "تم إرسال ملخص التحليل إلى الذاكرة المشتركة للمتصفح والعائم ✓"
+                                        isBinaryWarning = false
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED), contentColor = Color.White),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.Hub, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("مشاركة التحليل مع المتصفح الذكي والمساعد العائم", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (summary.permissions.isNotEmpty()) {
+                                item {
+                                    SummaryCard(
+                                        title = "الصلاحيات في AndroidManifest (${summary.permissions.size})",
+                                        icon = Icons.Default.Shield,
+                                        tint = NasaqGold,
+                                        itemsList = summary.permissions
+                                    )
+                                }
+                            }
+                            if (summary.services.isNotEmpty() || summary.activities.isNotEmpty() || summary.receivers.isNotEmpty() || summary.providers.isNotEmpty()) {
+                                item {
+                                    val comps = buildList {
+                                        summary.activities.forEach { add("Activity: $it") }
+                                        summary.services.forEach { add("Service: $it") }
+                                        summary.receivers.forEach { add("Receiver: $it") }
+                                        summary.providers.forEach { add("Provider: $it") }
+                                    }
+                                    SummaryCard(
+                                        title = "المكونات الرئيسية للتطبيق (${comps.size})",
+                                        icon = Icons.Default.Code,
+                                        tint = Color(0xFF38BDF8),
+                                        itemsList = comps
+                                    )
+                                }
+                            }
+                            if (summary.dependencies.isNotEmpty()) {
+                                item {
+                                    SummaryCard(
+                                        title = "المكتبات والاعتمادات المكتشفة (${summary.dependencies.size})",
+                                        icon = Icons.Default.Description,
+                                        tint = Color(0xFFA78BFA),
+                                        itemsList = summary.dependencies
+                                    )
+                                }
+                            }
+                            if (summary.permissions.isEmpty() && summary.dependencies.isEmpty()) {
+                                item {
+                                    Card(
+                                        colors = CardDefaults.cardColors(containerColor = NasaqSurface),
+                                        shape = RoundedCornerShape(14.dp)
+                                    ) {
+                                        Text(
+                                            "لم يتم العثور على AndroidManifest.xml أو build.gradle أو package.json ضمن الملفات المستوردة. يمكنك تصفح الملفات النصية في تبويب «الملفات والبحث» أو سؤال الذكاء مباشرة.",
+                                            color = NasaqMuted,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(12.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                1 -> {
+                    if (importedFiles.isEmpty()) {
+                        EmptyStudyPlaceholder()
+                    } else {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            leadingIcon = { Icon(Icons.Default.Search, null, tint = NasaqTeal) },
+                            trailingIcon = {
+                                if (searchQuery.isNotBlank()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Default.Close, null, tint = NasaqMuted)
+                                    }
+                                }
+                            },
+                            label = { Text("ابحث بالاسم أو داخل الكود...") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        // Folder filter chips (shows extracted ZIP folders cleanly)
+                        if (folderOptions.size > 2) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                folderOptions.forEach { folder ->
+                                    val active = selectedFolder == folder
+                                    FilterChip(
+                                        selected = active,
+                                        onClick = { selectedFolder = folder },
+                                        label = {
+                                            Text(
+                                                if (folder == "الكل") "الكل (${importedFiles.size})" else "📁 $folder",
+                                                fontSize = 10.5.sp,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        // File selector strip
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 170.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(filteredFiles, key = { it.path }) { f ->
+                                val selected = f.path == selectedFile?.path
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            if (selected) NasaqTeal.copy(alpha = 0.16f) else NasaqSurface,
+                                            RoundedCornerShape(10.dp)
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (selected) NasaqTeal else Color.Transparent,
+                                            RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable { selectedFilePath = f.path }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        f.path,
+                                        color = if (selected) NasaqTeal else Color(0xFFE2E8F0),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("${f.linesCount} سطر", color = NasaqMuted, fontSize = 10.sp)
+                                }
+                            }
+                        }
+
+                        // Code viewer with line numbers
+                        selectedFile?.let { file ->
+                            val numbered = remember(file.path, file.content) {
+                                file.content.lines().mapIndexed { idx, line ->
+                                    "${(idx + 1).toString().padStart(4, ' ')} | $line"
+                                }.joinToString("\n")
+                            }
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFF0A0F1A)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                            ) {
+                                Column(Modifier.fillMaxSize()) {
+                                    Row(
+                                        modifier = Modifier

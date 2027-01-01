@@ -1,0 +1,265 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/PdfVoiceReaderScreen.kt
+// Chunk: 3/3 | Lines: 967-1228 (of 1228)
+
+                                                                        .replace('\n', ' ').trim()
+                                                                    hits.add(score to "ص$p: ...$snippet...")
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if (hits.isEmpty()) "لم يُعثر على تطابق مباشر لعبارة «$q» في أول 80 صفحة."
+                                                else hits.sortedByDescending { it.first }.take(12).joinToString("\n\n") { it.second }
+                                            }
+                                            smartOutput = result
+                                            smartBusy = false
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(Icons.Default.Search, null, Modifier.size(16.dp))
+                                }
+                            }
+                        }
+
+                        if (smartBusy) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = NasaqTeal)
+                        }
+                        if (smartOutput.isNotBlank()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF0A1220))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(smartTitle, color = NasaqGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    TextButton(
+                                        enabled = ttsReady && smartOutput.isNotBlank(),
+                                        onClick = {
+                                            speakNaturalConnected(
+                                                tts = tts,
+                                                rawText = smartOutput,
+                                                rate = speechRate,
+                                                pitch = speechPitch,
+                                                arabicVoices = arabicVoices,
+                                                preferredVoiceName = selectedVoiceName,
+                                                connectedFlow = naturalFlowMode,
+                                                onFirstParagraph = { activeChunkText = it }
+                                            )
+                                            isSpeaking = true
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Icon(Icons.Default.VolumeUp, null, Modifier.size(15.dp), tint = NasaqTeal)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("اقرأ بصوت عالٍ", fontSize = 10.5.sp, color = NasaqTeal)
+                                    }
+                                }
+                                Text(smartOutput, color = Color(0xFFE2E8F0), fontSize = 12.sp, lineHeight = 19.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun isInternetAvailable(context: Context): Boolean {
+    return runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } else {
+            @Suppress("DEPRECATION")
+            cm.activeNetworkInfo?.isConnected == true
+        }
+    }.getOrDefault(false)
+}
+
+private fun rankArabicVoices(voices: Set<Voice>?, preferNetworkNeural: Boolean): List<Voice> {
+    if (voices.isNullOrEmpty()) return emptyList()
+    return voices
+        .filter { it.locale.language.equals("ar", ignoreCase = true) }
+        .sortedWith(
+            compareByDescending<Voice> { !it.name.endsWith("-language", ignoreCase = true) }
+                // Google's Neural/Wavenet Arabic voices (most natural human timbre) use network when internet is active
+                .thenByDescending { if (preferNetworkNeural) it.isNetworkConnectionRequired else !it.isNetworkConnectionRequired }
+                .thenByDescending { it.quality }
+                .thenBy { it.latency }
+                .thenBy { it.name }
+        )
+}
+
+private fun decodeSampledBitmap(context: Context, uri: Uri, maxDim: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    var sample = 1
+    while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+        sample *= 2
+    }
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    return context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+}
+
+private fun containsArabicScript(text: String): Boolean {
+    return text.any { ch ->
+        ch in '\u0600'..'\u06FF' ||
+            ch in '\u0750'..'\u077F' ||
+            ch in '\uFB50'..'\uFDFF' ||
+            ch in '\uFE70'..'\uFEFF'
+    }
+}
+
+private fun looksLikeBrokenArabicFont(text: String): Boolean {
+    if (text.isBlank()) return true
+    if (containsArabicScript(text)) return false
+    val nonSpace = text.filterNot { it.isWhitespace() }
+    if (nonSpace.isEmpty()) return true
+    val cleanAsciiWordChars = nonSpace.count { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
+    val weirdChars = nonSpace.count { it.code > 127 || it in "^~`|\\{}[]<>@#$%*+=_" }
+    val ratioClean = cleanAsciiWordChars.toFloat() / nonSpace.length
+    val ratioWeird = weirdChars.toFloat() / nonSpace.length
+    return ratioWeird > 0.12f || ratioClean < 0.55f
+}
+
+private fun normalizeArabicText(raw: String, reverseArabicLineOrder: Boolean): String {
+    if (raw.isBlank()) return ""
+    // Convert Unicode Arabic Presentation Forms back to standard contextual letters and strip invisible control glyphs
+    val text = Normalizer.normalize(raw, Normalizer.Form.NFKC)
+        .replace(Regex("[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u0640]"), "")
+        .replace(Regex("[|\\[\\]{}<>_~^•▪▫◆◇]+"), " ")
+        .replace("\r\n", "\n")
+
+    val processedLines = text.lines().mapNotNull { line ->
+        val trimmed = line.trim().replace(Regex(" {2,}"), " ")
+        // Drop standalone noise/page numbers like "12" or "---"
+        if (trimmed.isEmpty() || trimmed.matches(Regex("^[-–—*•\\d\\s/]{1,6}$"))) {
+            null
+        } else if (reverseArabicLineOrder && containsArabicScript(trimmed)) {
+            trimmed.reversed()
+        } else {
+            trimmed
+        }
+    }
+
+    val sb = StringBuilder()
+    for (line in processedLines) {
+        if (sb.isNotEmpty()) {
+            val prevChar = sb[sb.length - 1]
+            val isSentenceEnd = prevChar in charArrayOf('.', '!', '؟', '?')
+            sb.append(if (isSentenceEnd) "\n" else " ")
+        }
+        sb.append(line)
+    }
+    return sb.toString()
+        .replace(Regex(" {2,}"), " ")
+        .trim()
+}
+
+/**
+ * Formats extracted text into natural flowing prose so Android TTS preserves human breath & intonation
+ * without breaking every single word or inserting stuttering audio restarts.
+ */
+private fun formatNaturalArabicFlow(rawText: String, connectedFlow: Boolean): List<String> {
+    val cleaned = rawText
+        .replace(Regex("[\u064B-\u0652]"), "") // Remove noisy OCR diacritic misreads that distort pronunciation
+        .replace(Regex("\\(\\s*([^)]{1,40})\\s*\\)"), "، $1، ")
+        .replace(Regex("[;؛:]"), if (connectedFlow) "،" else ".")
+        .replace(Regex("\\s*\n+\\s*"), if (connectedFlow) "، " else ".\n")
+        .replace(Regex("[،,]{2,}"), "،")
+        .replace(Regex(" {2,}"), " ")
+        .trim()
+
+    if (cleaned.isEmpty()) return emptyList()
+
+    // Group into long natural blocks (~850 chars max) split ONLY on real sentence ends so speech is never choppy
+    val sentences = cleaned.split(Regex("""(?<=[.!؟?])\s+"""))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+
+    val blocks = mutableListOf<String>()
+    val current = StringBuilder()
+    for (s in sentences) {
+        if (current.length + s.length + 1 > 850 && current.isNotEmpty()) {
+            blocks.add(current.toString().trim())
+            current.clear()
+        }
+        if (current.isNotEmpty()) current.append(' ')
+        current.append(s)
+    }
+    if (current.isNotEmpty()) {
+        blocks.add(current.toString().trim())
+    }
+    return blocks.ifEmpty { listOf(cleaned.take(3500)) }
+}
+
+private fun speakNaturalConnected(
+    tts: TextToSpeech,
+    rawText: String,
+    rate: Float,
+    pitch: Float,
+    arabicVoices: List<Voice>,
+    preferredVoiceName: String?,
+    connectedFlow: Boolean,
+    onFirstParagraph: (String) -> Unit
+) {
+    tts.stop()
+    val hasArabic = containsArabicScript(rawText)
+    if (hasArabic) {
+        val chosen = arabicVoices.firstOrNull { it.name == preferredVoiceName }
+            ?: arabicVoices.firstOrNull { !it.name.endsWith("-language", ignoreCase = true) }
+            ?: arabicVoices.firstOrNull()
+        if (chosen != null) {
+            tts.voice = chosen
+        } else {
+            tts.language = Locale("ar")
+        }
+    } else {
+        tts.language = Locale.US
+    }
+
+    tts.setSpeechRate(rate)
+    tts.setPitch(pitch)
+
+    val blocks = formatNaturalArabicFlow(rawText, connectedFlow)
+    if (blocks.isEmpty()) return
+
+    onFirstParagraph(blocks.first())
+
+    // Queue blocks cleanly without playSilentUtterance so the audio synthesizer never breaks word flow
+    blocks.forEachIndexed { idx, block ->
+        val queueMode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        val isLast = idx == blocks.lastIndex
+        val uttId = if (isLast) "chunk_end" else "chunk_$idx"
+        tts.speak(block.take(3500), queueMode, null, uttId)
+    }
+}
+
+private fun friendlyArabicVoiceLabel(v: Voice): String {
+    val country = when (v.locale.country.uppercase(Locale.US)) {
+        "SA" -> "السعودية"
+        "EG" -> "مصر"
+        "AE" -> "الإمارات"
+        "JO" -> "الأردن"
+        "LB" -> "لبنان"
+        else -> "فصحى"
+    }
+    val typeTag = if (v.isNetworkConnectionRequired) "طبيعي HD" else "محلي"
+    val suffix = v.name.substringAfterLast("-").take(5)
+    return "$country · $typeTag ($suffix)"
+}
+

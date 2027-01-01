@@ -1,0 +1,262 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/pro/browser/ProBrowserAgentService.kt
+// Chunk: 3/3 | Lines: 846-1104 (of 1104)
+
+                        // Hard A↔B click oscillation breaker (fixes 17x backtracks like Artifacts ↔ visibility Preview!)
+                        if (aType == "click") {
+                            val normLabel = effectiveAct.label.trim().lowercase().take(28).ifBlank { "el#${effectiveAct.elId ?: -1}" }
+                            val projectedClicks = recentClickLabels.toMutableList().apply { add(normLabel) }
+                            val tail4 = projectedClicks.takeLast(4)
+                            val isAbPingPong = tail4.size == 4 && tail4.toSet().size == 2 &&
+                                tail4[0] == tail4[2] && tail4[1] == tail4[3]
+                            val freqInLast6 = projectedClicks.takeLast(6).count { it == normLabel }
+                            if (isAbPingPong || freqInLast6 >= 4) {
+                                val oscMsg = "⛔ تم إيقاف التبديل المتكرر بين زرين (${tail4.distinct().joinToString(" ↔ ")}) لكسر حلقة التذبذب! اقرأ المحتوى الظاهر أو اختر خطوة أخرى أو تدخّل يدوياً ثم اضغط متابعة."
+                                ProContextDriftInspector.recordEvent(
+                                    applicationContext, "AB_CLICK_OSCILLATION", "ERROR", dom.url, goal, oscMsg
+                                )
+                                ProBrowserTraceRecorder.recordAction(
+                                    applicationContext, runId, step, "click", normLabel,
+                                    false, "AB_OSCILLATION_BLOCKED", "BREAKER", 0L, dom.domHash, dom.domHash,
+                                    details = tail4.joinToString("->")
+                                )
+                                logs.add(oscMsg)
+                                ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "⏸ $oscMsg", stepIndex = step))
+                                ProBrowserManager.updateAgentState {
+                                    it.copy(
+                                        status = BrowserAgentRunStatus.PAUSED_USER_HELP,
+                                        statusMessage = "توقف: تذبذب متكرر بين زرين",
+                                        pauseReason = oscMsg
+                                    )
+                                }
+                                sendCompletionAlert("⏸ أُوقف التذبذب بين زرين", oscMsg)
+                                finalStatus = "PAUSED_USER_HELP"
+                                finalSummary = oscMsg
+                                pausedForHelp = true
+                                stopNow = true
+                                break
+                            }
+                            recentClickLabels.addLast(normLabel)
+                            while (recentClickLabels.size > 6) recentClickLabels.removeFirst()
+                        }
+
+                        val res = ProBrowserManager.executeAction(applicationContext, effectiveAct, dom.domHash)
+                        if (repeatedActionStreak == 2) {
+                            loopJumpNote += " [⚠ تحذير: هذه ثاني مرة تضغط فيها «${effectiveAct.label}» متتالية — ممنوع ضغطها مجدداً؛ غيّر الطريقة أو استخدم need_user_help!]"
+                        }
+                        if (aType == "scroll" && res.reasonCode == "SCREEN_UNCHANGED") {
+                            unchangedScrollStreak++
+                        } else if (aType == "scroll") {
+                            unchangedScrollStreak = 0
+                        }
+                        lastActionFailed = !res.ok
+                        val isRealDomAct = aType in setOf("click", "fill", "fill_secret", "select_option", "press_enter", "navigate_url")
+                        if (isRealDomAct) {
+                            if (res.ok) {
+                                lastRealDomActionFailed = false
+                                hadRealDomSuccessAfterFail = true
+                                if (aType == "fill" || aType == "fill_secret") {
+                                    consecutiveFillErrors = 0
+                                    repeatedFillFailStreak = 0
+                                    lastFillFailSig = ""
+                                }
+                            } else {
+                                lastRealDomActionFailed = true
+                                hadRealDomSuccessAfterFail = false
+                            }
+                        }
+                        if (!res.ok) {
+                            failureEvents.add("S$step ${effectiveAct.type} [${res.reasonCode}]: ${effectiveAct.label}")
+                            if (aType == "fill" || aType == "fill_secret") {
+                                consecutiveFillErrors++
+                                val fSig = "${effectiveAct.type}:${effectiveAct.elId ?: -1}:${dom.domHash}"
+                                if (fSig == lastFillFailSig) repeatedFillFailStreak++ else {
+                                    lastFillFailSig = fSig
+                                    repeatedFillFailStreak = 1
+                                }
+                                if (res.details.isNotBlank()) {
+                                    loopJumpNote += " (${res.details.take(100)})"
+                                }
+                                if (consecutiveFillErrors >= 3 || repeatedFillFailStreak >= 2) {
+                                    val fillErrDetail = res.details.take(120).ifBlank { res.reasonCode }
+                                    val repFillMsg = "⛔ تم إيقاف تكرار الكتابة الفاشلة (${effectiveAct.label.ifBlank { aType }}) [$fillErrDetail] لتفادي إهدار الخطوات. افتح الصفحة وتحقق من حقل الإدخال ثم اضغط متابعة."
+                                    ProBrowserTraceRecorder.recordAction(
+                                        applicationContext, runId, step, effectiveAct.type, effectiveAct.label.ifBlank { aType },
+                                        false, res.reasonCode, res.method, res.durationMs, res.domHashBefore, res.domHashAfter,
+                                        valueBefore = res.beforeValue, valueAfter = res.afterValue, details = res.details, isSecret = res.isSecret
+                                    )
+                                    logs.add(repFillMsg)
+                                    ProBrowserManager.appendChat(BrowserChatEntry(role = "system", text = "⏸ $repFillMsg", stepIndex = step))
+                                    ProBrowserManager.updateAgentState {
+                                        it.copy(
+                                            status = BrowserAgentRunStatus.PAUSED_USER_HELP,
+                                            statusMessage = "توقف: تعذر الكتابة في الحقل",
+                                            pauseReason = repFillMsg
+                                        )
+                                    }
+                                    sendCompletionAlert("⏸ تعذر الكتابة في الصفحة", repFillMsg)
+                                    finalStatus = "PAUSED_USER_HELP"
+                                    finalSummary = repFillMsg
+                                    pausedForHelp = true
+                                    stopNow = true
+                                    break
+                                }
+                            }
+                        }
+
+                        ProBrowserTraceRecorder.recordAction(
+                            context = applicationContext,
+                            runId = runId,
+                            step = step,
+                            actionType = effectiveAct.type,
+                            label = effectiveAct.label.ifBlank { effectiveAct.type },
+                            ok = res.ok,
+                            reasonCode = res.reasonCode,
+                            method = res.method,
+                            durationMs = res.durationMs,
+                            domHashBefore = res.domHashBefore,
+                            domHashAfter = res.domHashAfter,
+                            valueBefore = res.beforeValue,
+                            valueAfter = res.afterValue,
+                            details = res.details,
+                            isSecret = res.isSecret
+                        )
+                        val mark = if (res.ok) "✓" else "✕"
+                        val extra = if (!res.ok || res.reasonCode == "SCREEN_UNCHANGED" || res.reasonCode == "ALREADY_SAVED") " [${res.reasonCode}]" else ""
+                        logs.add("$mark ${effectiveAct.label.ifBlank { effectiveAct.type }}$extra$loopJumpNote")
+                        TempDiagnosticsInspector.log("PRO_BROWSER_ACT", "$mark S$step ${effectiveAct.type} [${res.reasonCode}] ${effectiveAct.label}")
+
+                        // Critical anti-stale-batch guard: if a click changed DOM/opened a dialog,
+                        // pause remaining pre-planned actions so the next turn reads fresh element IDs!
+                        val domChangedByClick = aType == "click" && res.ok &&
+                            res.domHashBefore.isNotBlank() && res.domHashAfter.isNotBlank() &&
+                            res.domHashBefore != res.domHashAfter
+                        if (domChangedByClick && effectiveAct !== actions.last()) {
+                            logs.add("↻ تغيّرت الصفحة بعد النقر — إعادة فحص العناصر الجديدة بدلاً من استخدام أرقام قديمة")
+                            break
+                        }
+                        delay(180L)
+                    }
+
+                    if (!pausedForHelp && !stopNow) {
+                        val stepLog = logs.joinToString(" | ")
+                        ProBrowserManager.appendChat(
+                            BrowserChatEntry(
+                                role = "assistant",
+                                text = aiResp.replyText,
+                                stepIndex = step,
+                                executionLog = stepLog
+                            )
+                        )
+                        lastFeedback = stepLog + if (unchangedScrollStreak >= 2) {
+                            " | ⚠ تحذير: الصفحة لم تتحرك! ممنوع التمرير لنفس الاتجاه مجدداً — اضغط الزر بالاسم مباشرة أو اصعد للأعلى."
+                        } else ""
+                        saveCheckpoint(goal, step, true, lastFeedback, visitedTabSummaries, recentTabSwitches.toList(), failureEvents, quotaIssues)
+                    }
+
+                    if (stopNow) break
+                    delay(280L)
+                }
+
+                if (finalStatus == "MAX_STEPS") {
+                    ProBrowserManager.updateAgentState {
+                        it.copy(status = BrowserAgentRunStatus.COMPLETED, statusMessage = "وصل للحد الأقصى ($maxSteps خطوة) — يمكنك الضغط على متابعة")
+                    }
+                    sendCompletionAlert("ℹ متصفح نَسَق دِك وصل للحد الأقصى", "تم تنفيذ $maxSteps خطوة. افتح المتصفح لمراجعة النتيجة أو الضغط على متابعة.")
+                }
+            } catch (_: CancellationException) {
+                finalStatus = "CANCELLED"
+                finalSummary = "تم إيقاف المهمة"
+            } finally {
+                if (finalStatus == "PAUSED_USER_HELP") {
+                    saveCheckpoint(goal, lastExecutedStep, false, lastFeedback, visitedTabSummaries, recentTabSwitches.toList(), failureEvents, quotaIssues)
+                } else {
+                    clearCheckpoint()
+                }
+                ProUnifiedDiagnostics.recordTaskAudit(
+                    context = applicationContext,
+                    goal = goal,
+                    status = finalStatus,
+                    summary = finalSummary,
+                    stepsExecuted = lastExecutedStep,
+                    maxSteps = maxSteps,
+                    visitedUrls = visitedTabSummaries.values.toList(),
+                    failureEvents = failureEvents,
+                    quotaIssues = quotaIssues,
+                    wasBackgroundKilled = wasBackgroundRestart
+                )
+                ProBrowserTraceRecorder.finishRun(applicationContext, runId, finalStatus, finalSummary)
+                if (activeRunId == runId) activeRunId = null
+                releaseWakeLock()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                if (finalStatus != "PAUSED_USER_HELP") {
+                    stopSelf()
+                }
+            }
+        }
+    }
+
+    private fun isInspectOnlyIntent(goal: String): Boolean {
+        val g = goal.lowercase().trim()
+        val strongReadOnlyPhrases = listOf(
+            "لا تنفذ", "لا تنفد", "بدون تنفيذ", "بدون تعديل", "لا تضغط", "لا تلمس",
+            "انظر فقط", "انضر فقط", "اقرأ فقط", "فقط وقلي", "فقط وقل لي",
+            "ماذا فهمت", "مدا فهمت", "قلي ما هو", "قل لي ما هو", "قلي مدا",
+            "اشرح المشروع", "ما هو المشروع", "ما هذا المشروع", "اقرأ المشروع",
+            "don't execute", "do not execute", "read only", "just explain", "only look"
+        )
+        return strongReadOnlyPhrases.any { g.contains(it) }
+    }
+
+    private fun isFollowUpGoal(goal: String): Boolean {
+        val g = goal.lowercase().trim()
+        val followUps = listOf(
+            "اصلحه", "أصلحه", "صلحه", "كمل", "كمّل", "اكمل", "أكمل", "تابع", "واصل",
+            "نفسه", "نفس الشي", "جرب", "حاول", "اعد", "أعد", "نعم", "لا ", "عدله",
+            "continue", "resume", "retry", "fix it", "go on"
+        )
+        return followUps.any { g == it || g.startsWith(it) || (g.length <= 24 && g.contains(it)) }
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_RUN_TASK = "app.nasaqdeck.browser.RUN_TASK"
+        const val ACTION_RESUME = "app.nasaqdeck.browser.RESUME_TASK"
+        const val ACTION_STOP = "app.nasaqdeck.browser.STOP_TASK"
+        const val EXTRA_GOAL = "extra_goal"
+
+        private const val NOTIF_PROGRESS_ID = 5100
+        private const val NOTIF_ALERT_ID = 5105
+        private const val PREF_CHECKPOINT = "nasaq_browser_agent_checkpoint_v1"
+        private const val KEY_CHECKPOINT_JSON = "checkpoint_json"
+
+        fun startTask(context: Context, goal: String) {
+            val intent = Intent(context, ProBrowserAgentService::class.java).apply {
+                action = ACTION_RUN_TASK
+                putExtra(EXTRA_GOAL, goal)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
+            else context.startService(intent)
+        }
+
+        fun resumeTask(context: Context) {
+            val intent = Intent(context, ProBrowserAgentService::class.java).apply {
+                action = ACTION_RESUME
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
+            else context.startService(intent)
+        }
+
+        fun stopTask(context: Context) {
+            val intent = Intent(context, ProBrowserAgentService::class.java).apply {
+                action = ACTION_STOP
+            }
+            context.startService(intent)
+        }
+    }
+}
+

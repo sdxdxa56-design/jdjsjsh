@@ -1,0 +1,159 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/LiveScannerScreen.kt
+// Chunk: 2/2 | Lines: 469-624 (of 624)
+
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text("${String.format(Locale.US, "%.0f", preset)}x", fontSize = 11.sp)
+                    }
+                }
+                Slider(
+                    value = zoomRatio.coerceIn(minZoomRatio, maxZoomRatio),
+                    onValueChange = { next ->
+                        zoomRatio = next
+                        cameraRef?.cameraControl?.setZoomRatio(next)
+                    },
+                    valueRange = minZoomRatio..maxZoomRatio,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        lastCopied?.let { copied ->
+            Surface(
+                color = Color(0xFF064E3B),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "تم النسخ للحافظة بدون حفظ صورة: $copied ✓",
+                    color = Color(0xFF6EE7B7),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+            items(detectedTokens) { token ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(NasaqSurface, RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = token,
+                        fontFamily = FontFamily.Monospace,
+                        color = Color.White,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = { copyTokenNow(token) }) {
+                        Icon(Icons.Default.ContentCopy, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("نسخ")
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun buildInteractiveBoxes(
+    visionText: Text,
+    targetKind: String,
+    rotWidth: Int,
+    rotHeight: Int
+): List<OcrOverlayBox> {
+    if (rotWidth <= 0 || rotHeight <= 0) return emptyList()
+    val boxes = mutableListOf<OcrOverlayBox>()
+    val wF = rotWidth.toFloat()
+    val hF = rotHeight.toFloat()
+
+    for (block in visionText.textBlocks) {
+        for (line in block.lines) {
+            if (targetKind == "numbers") {
+                for (el in line.elements) {
+                    val cleaned = el.text.trim()
+                    val digitsOnly = cleaned.replace(Regex("[^0-9+]"), "")
+                    val boxRect = el.boundingBox ?: continue
+                    if (digitsOnly.length >= 2) {
+                        boxes.add(
+                            rectToBox(
+                                text = digitsOnly,
+                                isNumber = true,
+                                rect = boxRect,
+                                wF = wF,
+                                hF = hF,
+                                imgW = rotWidth,
+                                imgH = rotHeight,
+                                idx = boxes.size
+                            )
+                        )
+                    }
+                }
+            } else {
+                val cleaned = line.text.trim()
+                val boxRect = line.boundingBox ?: continue
+                if (cleaned.length < 2) continue
+                val hasLetters = Regex("""[A-Za-z\u0600-\u06FF]""").containsMatchIn(cleaned)
+                val hasDigits = Regex("""\d""").containsMatchIn(cleaned)
+                if (targetKind == "letters" && !hasLetters) continue
+                boxes.add(
+                    rectToBox(
+                        text = cleaned,
+                        isNumber = hasDigits && !hasLetters,
+                        rect = boxRect,
+                        wF = wF,
+                        hF = hF,
+                        imgW = rotWidth,
+                        imgH = rotHeight,
+                        idx = boxes.size
+                    )
+                )
+            }
+        }
+    }
+    return boxes.take(18)
+}
+
+private fun rectToBox(
+    text: String,
+    isNumber: Boolean,
+    rect: Rect,
+    wF: Float,
+    hF: Float,
+    imgW: Int,
+    imgH: Int,
+    idx: Int
+): OcrOverlayBox {
+    return OcrOverlayBox(
+        id = "${idx}_${text.hashCode()}",
+        text = text,
+        isNumber = isNumber,
+        normLeft = (rect.left / wF).coerceIn(0f, 1f),
+        normTop = (rect.top / hF).coerceIn(0f, 1f),
+        normRight = (rect.right / wF).coerceIn(0f, 1f),
+        normBottom = (rect.bottom / hF).coerceIn(0f, 1f),
+        imgWidth = imgW,
+        imgHeight = imgH
+    )
+}
+
+private fun extractFilteredTokens(rawText: String, filterMode: String): List<String> {
+    val lines = rawText.lines().map { it.trim() }.filter { it.length >= 4 }
+    return when (filterMode) {
+        "phone" -> lines.filter { Regex("""\+?\d[\d\s\-]{6,14}\d""").containsMatchIn(it) }
+        "wifi" -> lines.filter {
+            it.contains("WIFI:", ignoreCase = true) ||
+                it.contains("pass", ignoreCase = true) ||
+                it.contains("pwd", ignoreCase = true) ||
+                Regex("""[A-Za-z0-9@#_\-]{8,}""").containsMatchIn(it)
+        }
+        "shipment" -> lines.filter { Regex("""[A-Z0-9]{6,20}""").containsMatchIn(it) }
+        else -> lines
+    }.distinct().take(12)
+}
+

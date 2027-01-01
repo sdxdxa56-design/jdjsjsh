@@ -1,0 +1,12 @@
+// Source: android/app/src/main/res/xml/file_paths.xml
+// Chunk: 1/1 | Lines: 1-9 (of 9)
+
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="apk_updates" path="updates/" />
+    <files-path name="internal_updates" path="updates/" />
+    <files-path name="private_videos" path="private_videos/" />
+    <external-files-path name="browser_downloads" path="Download/NasaqDeck/" />
+    <files-path name="internal_browser_downloads" path="NasaqDeck/" />
+</paths>
+

@@ -1,7 +1,7 @@
 NasaqDeck Source Snapshots
 Version: v1.9.10 (10023)
-GeneratedAt: 2027-01-01T20:23:49.271Z
-[FULL PROJECT] Files: 99 | Bytes: 2001103 | SHA256: 8ada24eb53ce2c221833fab3bf2dd815db9dc2c842b570fed7a307a368b8bec7 | Path: exports/NasaqDeck-All-Code-Full.txt
+GeneratedAt: 2027-01-01T21:02:41.140Z
+[FULL PROJECT] Files: 99 | Bytes: 2008390 | SHA256: 0a2411d5d638c24146291efeb90231645ee16613d72071d270669430bdc40a88 | Path: exports/NasaqDeck-All-Code-Full.txt
 [ANDROID PRO ONLY] Files: 57 | Bytes: 1370525 | SHA256: 33925ea3d8c2b75ffb64ae74fa0577efcfa93c2a91b3cec449933df58fcda12a | Path: exports/NasaqDeck-Pro-Code-Full.txt
 [PRO PART 1 - CORE AI/PRO/**] Files: 15 | Bytes: 538957 | SHA256: da068d0cfa58d0ca6fcf75677cbaa3279f61d67949b38784eda7102e966c92cb | Path: exports/NasaqDeck-Pro-Part1-Core.txt
 [PRO PART 2 - UI/CLOUD/CONFIG] Files: 42 | Bytes: 831863 | SHA256: ff83f9972cac6eb77d4e3515815157f078d72f36af195d0418a18e6bd14df2fa | Path: exports/NasaqDeck-Pro-Part2-UI.txt

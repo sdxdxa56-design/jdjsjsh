@@ -1,0 +1,453 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/MediaGalleryScreen.kt
+// Chunk: 2/4 | Lines: 553-1002 (of 1608)
+
+                                onClick = {
+                                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                        .buildUpon()
+                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                        .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, 0))
+                                        .build()
+                                    showTracksDialog = false
+                                    seekToastText = "تم اختيار ترجمة: $label"
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(if (selected) "✓ $label" else label, color = if (selected) NasaqTeal else Color.White)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTracksDialog = false }) { Text("إغلاق") }
+            }
+        )
+    }
+
+    // Fullscreen MX-style player dialog with swipe gestures (brightness / volume / seek)
+    if (isFullscreen && selectedVideoUri != null) {
+        Dialog(
+            onDismissRequest = { if (!controlsLocked) isFullscreen = false },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            BackHandler(enabled = true) {
+                if (!controlsLocked) isFullscreen = false
+            }
+
+            val dialogView = LocalView.current
+            val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
+
+            DisposableEffect(landscapeLocked) {
+                activity?.requestedOrientation = if (landscapeLocked) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+                dialogWindow?.let { w ->
+                    WindowCompat.setDecorFitsSystemWindows(w, false)
+                    val ctrl = WindowInsetsControllerCompat(w, dialogView)
+                    ctrl.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    ctrl.hide(WindowInsetsCompat.Type.systemBars())
+                }
+                onDispose {
+                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    dialogWindow?.let { w ->
+                        WindowInsetsControllerCompat(w, dialogView)
+                            .show(WindowInsetsCompat.Type.systemBars())
+                    }
+                }
+            }
+
+            var dragBrightness by remember { mutableFloatStateOf(0.5f) }
+            var dragVolumeFrac by remember {
+                mutableFloatStateOf(
+                    run {
+                        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                        audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
+                    }
+                )
+            }
+            var seekAccumMs by remember { mutableLongStateOf(0L) }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .pointerInput(controlsLocked) {
+                        detectTapGestures(
+                            onDoubleTap = { offset ->
+                                if (controlsLocked) return@detectTapGestures
+                                val isRight = offset.x > size.width / 2f
+                                val delta = if (isRight) 10_000L else -10_000L
+                                val nextPos = (exoPlayer.currentPosition + delta)
+                                    .coerceIn(0L, exoPlayer.duration.coerceAtLeast(0L))
+                                exoPlayer.seekTo(nextPos)
+                                seekToastText = if (isRight) "+10 ثوانٍ ⏩" else "⏪ -10 ثوانٍ"
+                            }
+                        )
+                    }
+                    .pointerInput(controlsLocked) {
+                        var isLeftSide = true
+                        detectVerticalDragGestures(
+                            onDragStart = { start ->
+                                isLeftSide = start.x < size.width / 2f
+                                if (isLeftSide) {
+                                    val lp = dialogWindow?.attributes?.screenBrightness ?: 0.5f
+                                    dragBrightness = if (lp in 0f..1f) lp else 0.5f
+                                } else {
+                                    val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                    dragVolumeFrac = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
+                                }
+                            },
+                            onVerticalDrag = { _, dragAmount ->
+                                if (controlsLocked) return@detectVerticalDragGestures
+                                val delta = -dragAmount / (size.height.coerceAtLeast(1) * 0.75f)
+                                if (isLeftSide) {
+                                    dragBrightness = (dragBrightness + delta).coerceIn(0.05f, 1f)
+                                    dialogWindow?.let { w ->
+                                        val lp = w.attributes
+                                        lp.screenBrightness = dragBrightness
+                                        w.attributes = lp
+                                    }
+                                    seekToastText = "☀ السطوع ${(dragBrightness * 100).toInt()}%"
+                                } else {
+                                    val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                    dragVolumeFrac = (dragVolumeFrac + delta).coerceIn(0f, 1f)
+                                    val newVol = (dragVolumeFrac * max).toInt()
+                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVol, 0)
+                                    seekToastText = "🔊 الصوت ${(dragVolumeFrac * 100).toInt()}%"
+                                }
+                            }
+                        )
+                    }
+                    .pointerInput(controlsLocked) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { seekAccumMs = 0L },
+                            onHorizontalDrag = { _, dragAmount ->
+                                if (controlsLocked) return@detectHorizontalDragGestures
+                                val dur = exoPlayer.duration.coerceAtLeast(1L)
+                                val deltaMs = ((dragAmount / size.width.coerceAtLeast(1)) * 90_000f).toLong()
+                                seekAccumMs += deltaMs
+                                val target = (exoPlayer.currentPosition + seekAccumMs).coerceIn(0L, dur)
+                                seekToastText = "${if (seekAccumMs >= 0) "⏩ +" else "⏪ "}${seekAccumMs / 1000L}ث · ${formatDuration(target)}"
+                            },
+                            onDragEnd = {
+                                if (!controlsLocked && seekAccumMs != 0L) {
+                                    val dur = exoPlayer.duration.coerceAtLeast(1L)
+                                    val target = (exoPlayer.currentPosition + seekAccumMs).coerceIn(0L, dur)
+                                    exoPlayer.seekTo(target)
+                                }
+                                seekAccumMs = 0L
+                            }
+                        )
+                    }
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            player = exoPlayer
+                            useController = !controlsLocked
+                            this.resizeMode = resizeMode
+                        }
+                    },
+                    update = { view ->
+                        view.player = exoPlayer
+                        view.useController = !controlsLocked
+                        view.resizeMode = resizeMode
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Optional night-mode warm dim filter overlay
+                if (nightModeEnabled) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0x552B1906))
+                    )
+                }
+
+                // Top MX-style bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .background(Color(0x99000000))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!controlsLocked) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            item {
+                                FilledTonalIconButton(onClick = { isFullscreen = false }) {
+                                    Icon(Icons.Default.FullscreenExit, contentDescription = "تصغير")
+                                }
+                            }
+                            item {
+                                FilledTonalButton(
+                                    onClick = {
+                                        resizeMode = nextResizeMode(resizeMode)
+                                        seekToastText = resizeModeLabel(resizeMode)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(Icons.Default.AspectRatio, null, Modifier.size(15.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(resizeModeLabel(resizeMode), fontSize = 11.sp)
+                                }
+                            }
+                            item {
+                                FilledTonalButton(
+                                    onClick = { landscapeLocked = !landscapeLocked },
+                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(Icons.Default.ScreenRotation, null, Modifier.size(15.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(if (landscapeLocked) "أفقي" else "عمودي", fontSize = 11.sp)
+                                }
+                            }
+                            item {
+                                FilledTonalButton(
+                                    onClick = { showSpeedDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    Text("${playbackSpeed}x", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            item {
+                                FilledTonalIconButton(onClick = { isMuted = !isMuted }) {
+                                    Icon(
+                                        if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                        contentDescription = "كتم الصوت",
+                                        tint = if (isMuted) Color(0xFFF87171) else Color.White
+                                    )
+                                }
+                            }
+                            item {
+                                FilledTonalIconButton(onClick = {
+                                    nightModeEnabled = !nightModeEnabled
+                                    seekToastText = if (nightModeEnabled) "الوضع الليلي: مفعّل" else "الوضع الليلي: متوقف"
+                                }) {
+                                    Icon(
+                                        Icons.Default.DarkMode,
+                                        contentDescription = "الوضع الليلي",
+                                        tint = if (nightModeEnabled) NasaqGold else Color.White
+                                    )
+                                }
+                            }
+                            item {
+                                FilledTonalIconButton(onClick = { showTracksDialog = true }) {
+                                    Icon(Icons.Default.Subtitles, contentDescription = "الترجمة والصوت", tint = Color.White)
+                                }
+                            }
+                        }
+                    } else {
+                        Spacer(Modifier.width(1.dp))
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (sleepTimerActive) {
+                            Surface(color = Color(0xCC0F172A), shape = RoundedCornerShape(12.dp)) {
+                                Text(
+                                    text = String.format(Locale.US, "%02d:%02d", sleepSecondsRemaining / 60, sleepSecondsRemaining % 60),
+                                    color = NasaqGold,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                        FilledTonalIconButton(onClick = { controlsLocked = !controlsLocked }) {
+                            Icon(
+                                if (controlsLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                contentDescription = if (controlsLocked) "فك قفل الأزرار" else "قفل أزرار المشغل",
+                                tint = if (controlsLocked) NasaqGold else Color.White
+                            )
+                        }
+                    }
+                }
+
+                seekToastText?.let { toast ->
+                    Surface(
+                        color = Color(0xCC090F1A),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.align(Alignment.Center)
+                    ) {
+                        Text(
+                            text = toast,
+                            color = NasaqTeal,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val playerHeight = if (maxWidth >= 600.dp) 340.dp else 230.dp
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Spacer(Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    item {
+                        FilterChip(
+                            selected = mode == "video",
+                            onClick = { mode = "video" },
+                            label = { Text("مشغل الفيديو") },
+                            leadingIcon = { Icon(Icons.Default.VideoLibrary, null, Modifier.size(18.dp)) }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = mode == "private",
+                            onClick = { mode = "private" },
+                            label = { Text("المجلد الخاص") },
+                            leadingIcon = { Icon(Icons.Default.Lock, null, Modifier.size(18.dp)) }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = mode == "gallery",
+                            onClick = { mode = "gallery" },
+                            label = { Text("معرض الصور") },
+                            leadingIcon = { Icon(Icons.Default.PhotoLibrary, null, Modifier.size(18.dp)) }
+                        )
+                    }
+                }
+            }
+
+            if (!hasMediaPerm && mode != "private") {
+                item {
+                    Card(colors = CardDefaults.cardColors(containerColor = NasaqSurface)) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("السماح بالوصول إلى الفيديوهات والصور", fontWeight = FontWeight.Bold)
+                            Text(
+                                "لعرض جميع فيديوهات الجهاز وبطاقة SD وتشغيلها بكل الصيغ (MKV/MP4/AVI/MOV/FLV/TS/WebM)، امنح صلاحية الوسائط.",
+                                color = NasaqMuted,
+                                fontSize = 13.sp
+                            )
+                            Button(onClick = { permLauncher.launch(requiredPermissions) }) {
+                                Text("منح صلاحية الوسائط")
+                            }
+                        }
+                    }
+                }
+            }
+
+            when (mode) {
+                "video" -> {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(playerHeight)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color.Black)
+                                .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(18.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (selectedVideoUri != null && !isFullscreen) {
+                                AndroidView(
+                                    factory = { ctx ->
+                                        PlayerView(ctx).apply {
+                                            player = exoPlayer
+                                            useController = true
+                                            this.resizeMode = resizeMode
+                                            setFullscreenButtonClickListener { _ -> isFullscreen = true }
+                                        }
+                                    },
+                                    update = { view ->
+                                        view.player = exoPlayer
+                                        view.resizeMode = resizeMode
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+
+                                if (nightModeEnabled) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color(0x552B1906))
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = { resizeMode = nextResizeMode(resizeMode) },
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = Color(0xBB090F1A),
+                                            contentColor = Color.White
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 3.dp),
+                                        modifier = Modifier.height(32.dp)
+                                    ) {
+                                        Text(resizeModeLabel(resizeMode), fontSize = 11.sp)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            desktopWideMode = !desktopWideMode
+                                            if (desktopWideMode) {
+                                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                                landscapeLocked = true
+                                                isFullscreen = true
+                                                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                                seekToastText = "وضع سطح المكتب (سينمائي عريض) ✓"
+                                            } else {
+                                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                                seekToastText = "تم الرجوع للوضع العادي"
+                                            }
+                                        },
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = if (desktopWideMode) NasaqGold else Color(0xBB090F1A),
+                                            contentColor = if (desktopWideMode) Color(0xFF041311) else Color.White
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 3.dp),
+                                        modifier = Modifier.height(32.dp)
+                                    ) {
+                                        Icon(Icons.Default.DesktopWindows, null, Modifier.size(14.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("سطح المكتب", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { isFullscreen = true },
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = Color(0xCC14B8A6),
+                                            contentColor = Color(0xFF041311)
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 3.dp),
+                                        modifier = Modifier.height(32.dp)
+                                    ) {
+                                        Icon(Icons.Default.Fullscreen, null, Modifier.size(15.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("ملء الشاشة", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            } else if (selectedVideoUri == null) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {

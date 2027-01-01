@@ -1,0 +1,402 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/PdfVoiceReaderScreen.kt
+// Chunk: 2/3 | Lines: 568-966 (of 1228)
+
+        if (sourceUri == null) {
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = NasaqSurface)) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Default.RecordVoiceOver, null, tint = NasaqGold, modifier = Modifier.size(44.dp))
+                        Text(
+                            "اختر كتاب PDF أو صورة صفحة عربية ليقرأها لك فوراً بصوت واضح متصل.",
+                            color = NasaqMuted,
+                            fontSize = 13.sp
+                        )
+                        OutlinedButton(
+                            enabled = ttsReady,
+                            onClick = {
+                                val demo = "مرحباً بك في القارئ العربي المتصل. يمكنك الآن فتح أي كتاب أو صورة صفحة مكتوبة بالعربية، وسيقوم التطبيق باستخراج النص وقراءته بتدفق بشري سلس بدون تقطيع الكلمات."
+                                pageText = demo
+                                speakNaturalConnected(
+                                    tts = tts,
+                                    rawText = demo,
+                                    rate = speechRate,
+                                    pitch = speechPitch,
+                                    arabicVoices = arabicVoices,
+                                    preferredVoiceName = selectedVoiceName,
+                                    connectedFlow = naturalFlowMode,
+                                    onFirstParagraph = { activeChunkText = it }
+                                )
+                                isSpeaking = true
+                            }
+                        ) {
+                            Icon(Icons.Default.PlayArrow, null, Modifier.size(16.dp), tint = NasaqTeal)
+                            Spacer(Modifier.width(6.dp))
+                            Text("تجربة نبرة الصوت العربي الآن", color = NasaqTeal, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        } else {
+            item {
+                pageBitmap?.let { bmp ->
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "عرض الصفحة",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 190.dp, max = 310.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White)
+                    )
+                }
+            }
+
+            if (ocrBusy) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = NasaqTeal)
+                        Spacer(Modifier.width(8.dp))
+                        Text("جاري التعرّف السريع على النص العربي...", color = NasaqTeal, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = NasaqSurface)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (sourceType == ReaderSourceType.PDF) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    enabled = currentPage > 0,
+                                    onClick = { currentPage-- }
+                                ) { Icon(Icons.Default.SkipPrevious, "الصفحة السابقة") }
+
+                                Text(
+                                    "صفحة ${currentPage + 1} من ${pageCount.coerceAtLeast(1)}",
+                                    fontWeight = FontWeight.Bold
+                                )
+
+                                IconButton(
+                                    enabled = currentPage + 1 < pageCount,
+                                    onClick = { currentPage++ }
+                                ) { Icon(Icons.Default.SkipNext, "الصفحة التالية") }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    if (ocrUsedOnPage) "وضع القراءة البصرية (OCR نشط ✓)"
+                                    else "إجبار القراءة البصرية للصفحات المصوّرة",
+                                    fontSize = 12.sp,
+                                    color = if (forceArabicOcr || ocrUsedOnPage) NasaqTeal else NasaqGold
+                                )
+                                Switch(
+                                    checked = forceArabicOcr,
+                                    onCheckedChange = { forceArabicOcr = it }
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("تشغيل القراءة تلقائياً فور تجهيز الصفحة:", fontSize = 12.sp, color = NasaqMuted)
+                            Switch(checked = autoSpeakOnReady, onCheckedChange = { autoSpeakOnReady = it })
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("دمج الجُمل المتصل (يمنع تقطيع الكلام):", fontSize = 12.sp, color = NasaqTeal)
+                            Switch(checked = naturalFlowMode, onCheckedChange = { naturalFlowMode = it })
+                        }
+
+                        Text("أسلوب الإلقاء البشري:", fontSize = 12.sp, color = NasaqGold, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                Triple("human", "شرح طبيعي متصل", 1.00f to 1.00f),
+                                Triple("calm", "تلاوة متأنية", 0.90f to 0.99f),
+                                Triple("fast", "مراجعة نشطة", 1.16f to 1.02f)
+                            ).forEach { (id, label, tuning) ->
+                                FilterChip(
+                                    selected = readingPreset == id,
+                                    onClick = {
+                                        readingPreset = id
+                                        speechRate = tuning.first
+                                        speechPitch = tuning.second
+                                    },
+                                    label = { Text(label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+
+                        if (arabicVoices.isNotEmpty()) {
+                            Text("اختيار الصوت العربي (${arabicVoices.size} متاح):", fontSize = 12.sp, color = NasaqMuted)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(arabicVoices.take(8)) { v ->
+                                    val selected = v.name == selectedVoiceName
+                                    Surface(
+                                        color = if (selected) NasaqTeal.copy(alpha = 0.22f) else NasaqSurfaceAlt,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .border(
+                                                1.dp,
+                                                if (selected) NasaqTeal else Color(0xFF26334D),
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable {
+                                                selectedVoiceName = v.name
+                                                tts.voice = v
+                                                TempDiagnosticsInspector.log("PDF_TTS", "Selected Arabic voice: ${v.name}")
+                                            }
+                                    ) {
+                                        Text(
+                                            text = friendlyArabicVoiceLabel(v),
+                                            color = if (selected) NasaqTeal else Color.White,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = ttsReady && pageText.isNotBlank() && !ocrBusy,
+                                onClick = {
+                                    speakNaturalConnected(
+                                        tts = tts,
+                                        rawText = pageText,
+                                        rate = speechRate,
+                                        pitch = speechPitch,
+                                        arabicVoices = arabicVoices,
+                                        preferredVoiceName = selectedVoiceName,
+                                        connectedFlow = naturalFlowMode,
+                                        onFirstParagraph = { activeChunkText = it }
+                                    )
+                                    isSpeaking = true
+                                    TempDiagnosticsInspector.log(
+                                        "PDF_SPEAK",
+                                        "Started fluent speaking (chars=${pageText.length}, arabic=${containsArabicScript(pageText)}, voice=$selectedVoiceName)"
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.VolumeUp, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isSpeaking) "إعادة القراءة المتصلة" else "استمع الآن بسلاسة")
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    tts.stop()
+                                    isSpeaking = false
+                                    activeChunkText = null
+                                }
+                            ) {
+                                Icon(Icons.Default.Stop, null, Modifier.size(18.dp))
+                                Text("إيقاف")
+                            }
+                        }
+
+                        Text(
+                            "السرعة: ${String.format(Locale.US, "%.2fx", speechRate)} · النبرة: ${String.format(Locale.US, "%.2f", speechPitch)}",
+                            fontSize = 12.sp,
+                            color = NasaqMuted
+                        )
+                        Slider(
+                            value = speechRate,
+                            onValueChange = { speechRate = it },
+                            valueRange = 0.70f..1.55f
+                        )
+                        Slider(
+                            value = speechPitch,
+                            onValueChange = { speechPitch = it },
+                            valueRange = 0.85f..1.15f
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("عكس ترتيب الحروف (لبعض ملفات PDF القديمة):", fontSize = 11.sp, color = NasaqMuted)
+                            Switch(
+                                checked = reverseArabicOrder,
+                                onCheckedChange = { reverseArabicOrder = it }
+                            )
+                        }
+
+                        statusMessage?.let { msg ->
+                            Text(msg, color = NasaqTeal, fontSize = 12.sp)
+                        }
+
+                        activeChunkText?.let { chunk ->
+                            Text(
+                                "يُقرأ الآن: ${chunk.take(120)}...",
+                                color = NasaqGold,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = pageText,
+                            onValueChange = { pageText = it },
+                            label = { Text("النص المستخرج (عربي / إنجليزي)") },
+                            maxLines = 7,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
+            // Smart Arabic PDF Assistant Card
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0E1B2E)),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, NasaqTeal.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "✨ قارئ PDF الذكي العربي",
+                            color = NasaqTeal,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                        val runSmartAction: (String, String, String) -> Unit = { title, instruction, fallbackMode ->
+                            val cleanText = pageText.trim()
+                            if (cleanText.isBlank()) {
+                                smartTitle = title
+                                smartOutput = "لا يوجد نص مستخرج في هذه الصفحة بعد."
+                            } else {
+                                smartBusy = true
+                                smartTitle = title
+                                smartOutput = "جاري المعالجة..."
+                                scope.launch {
+                                    val aiRes = withContext(Dispatchers.IO) {
+                                        ProAiProviderRouter.generate(
+                                            context = context,
+                                            preferredModel = ProAiStorage.getSelectedModel(context),
+                                            systemInstruction = "أنت مساعد قراءة PDF عربي خبير. أجب بالعربية الواضحة والمنظمة وبإيجاز دقيق دون اختراع معلومات غير موجودة بالنص.",
+                                            userPrompt = "$instruction\n\n---\n${cleanText.take(6500)}",
+                                            temperature = 0.2,
+                                            maxOutputTokens = 1100
+                                        )
+                                    }
+                                    smartOutput = if (aiRes.ok && aiRes.replyText.isNotBlank()) {
+                                        aiRes.replyText
+                                    } else {
+                                        // Clean offline extractive fallback when offline or no AI key configured
+                                        val sents = cleanText.split(Regex("[.\\n؟!]+"))
+                                            .map { it.trim() }.filter { it.length > 18 }
+                                        when (fallbackMode) {
+                                            "table" -> cleanText.lines()
+                                                .filter { it.contains("\t") || it.contains("|") || Regex("\\s{2,}").containsMatchIn(it) }
+                                                .take(25).joinToString("\n").ifBlank { "لم يُعثر على بنية جدول واضحة محلياً (أضف مفتاح AI للتحليل الذكي)." }
+                                            "cards" -> sents.take(6).mapIndexed { i, s ->
+                                                "س${i + 1}: ماذا يوضح النص حول «${s.take(40)}»؟\nج: $s"
+                                            }.joinToString("\n\n").ifBlank { cleanText.take(400) }
+                                            else -> "ملخص محلي سريع (بدون إنترنت/مفتاح):\n" + sents.take(5).joinToString("\n• ", prefix = "• ")
+                                        }
+                                    }
+                                    smartBusy = false
+                                }
+                            }
+                        }
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                FilledTonalButton(
+                                    enabled = !smartBusy && pageText.isNotBlank(),
+                                    onClick = { runSmartAction("ملخص الصفحة ${currentPage + 1}", "لخّص أهم أفكار هذه الصفحة في نقاط عربية واضحة:", "summary") },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("لخّص الصفحة", fontSize = 11.sp) }
+                            }
+                            item {
+                                FilledTonalButton(
+                                    enabled = !smartBusy && pageText.isNotBlank(),
+                                    onClick = { runSmartAction("ترجمة (عربي ↔ إنجليزي)", "ترجم النص التالي بدقة طبيعية (إذا كان عربياً ترجمه للإنجليزية، وإذا كان إنجليزياً أو مختلطاً ترجمه للعربية):", "summary") },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("ترجم", fontSize = 11.sp) }
+                            }
+                            item {
+                                FilledTonalButton(
+                                    enabled = !smartBusy && pageText.isNotBlank(),
+                                    onClick = { runSmartAction("استخراج الجداول", "استخرج أي جداول أو قوائم بيانات من هذا النص ونسّقها كجدول Markdown واضح:", "table") },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("استخرج جدول", fontSize = 11.sp) }
+                            }
+                            item {
+                                FilledTonalButton(
+                                    enabled = !smartBusy && pageText.isNotBlank(),
+                                    onClick = { runSmartAction("بطاقات مراجعة", "أنشئ 4 إلى 6 بطاقات مراجعة للمذاكرة (سؤال وجواب) مستخلصة من أهم حقائق هذه الصفحة:", "cards") },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("بطاقات مراجعة", fontSize = 11.sp) }
+                            }
+                        }
+
+                        // Multi-page semantic / keyword idea search inside entire PDF
+                        if (sourceType == ReaderSourceType.PDF && sourceUri != null) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = ideaQuery,
+                                    onValueChange = { ideaQuery = it },
+                                    placeholder = { Text("ابحث عن فكرة داخل الكتاب...", fontSize = 11.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    enabled = !smartBusy && ideaQuery.isNotBlank(),
+                                    onClick = {
+                                        val q = ideaQuery.trim()
+                                        val pdfUri = sourceUri ?: return@Button
+                                        smartBusy = true
+                                        smartTitle = "بحث عن فكرة: $q"
+                                        smartOutput = "جاري فحص صفحات PDF..."
+                                        scope.launch {
+                                            val result = withContext(Dispatchers.IO) {
+                                                val terms = q.lowercase().split(Regex("\\s+")).filter { it.length >= 2 }
+                                                val hits = mutableListOf<Pair<Int, String>>()
+                                                runCatching {
+                                                    context.contentResolver.openInputStream(pdfUri)?.use { ins ->
+                                                        PDDocument.load(ins).use { doc ->
+                                                            val stripper = PDFTextStripper()
+                                                            val maxScan = doc.numberOfPages.coerceAtMost(80)
+                                                            for (p in 1..maxScan) {
+                                                                stripper.startPage = p
+                                                                stripper.endPage = p
+                                                                val txt = stripper.getText(doc).orEmpty()
+                                                                val low = txt.lowercase()
+                                                                val score = terms.count { low.contains(it) }
+                                                                if (score > 0) {
+                                                                    val matchIdx = terms.mapNotNull { low.indexOf(it).takeIf { i -> i >= 0 } }.minOrNull() ?: 0
+                                                                    val snippet = txt.substring((matchIdx - 45).coerceAtLeast(0), (matchIdx + 140).coerceAtMost(txt.length))

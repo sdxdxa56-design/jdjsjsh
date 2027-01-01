@@ -1,0 +1,325 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/pro/browser/ProBrowserManager.kt
+// Chunk: 3/3 | Lines: 1207-1528 (of 1528)
+
+        domHashBefore: String
+    ): BrowserActionExecResult {
+        val t0 = System.currentTimeMillis()
+        val activeId = getActiveTabId()
+        val targetTabId = action.tabId?.takeIf { tabsMap.containsKey(it) } ?: activeId
+        val type = action.type.lowercase().trim()
+
+        return when (type) {
+            "navigate_url", "open_url" -> {
+                val url = action.url.orEmpty()
+                if (url.isBlank()) {
+                    return BrowserActionExecResult(false, "EMPTY_URL", "NAVIGATE", durationMs = 0L)
+                }
+                withContext(Dispatchers.Main) { navigate(targetTabId, url) }
+                delay(450L)
+                waitForLoadIdle(targetTabId, 7500L)
+                val afterSnap = captureDomSnapshot(targetTabId, includeScreenshot = false)
+                BrowserActionExecResult(
+                    ok = true,
+                    reasonCode = "OK",
+                    method = "NAVIGATE",
+                    afterValue = afterSnap.url.take(90),
+                    domHashBefore = domHashBefore,
+                    domHashAfter = afterSnap.domHash,
+                    durationMs = System.currentTimeMillis() - t0
+                )
+            }
+
+            "open_tab" -> {
+                val url = action.url?.takeIf { it.isNotBlank() } ?: "https://www.google.com"
+                val newId = withContext(Dispatchers.Main) {
+                    createTab(context, url, switchTo = true, desktopMode = true)
+                }
+                delay(500L)
+                waitForLoadIdle(newId, 7500L)
+                val afterSnap = captureDomSnapshot(newId, includeScreenshot = false)
+                BrowserActionExecResult(
+                    ok = true,
+                    reasonCode = "OK",
+                    method = "OPEN_TAB",
+                    afterValue = "$newId -> ${afterSnap.url.take(70)}",
+                    domHashBefore = domHashBefore,
+                    domHashAfter = afterSnap.domHash,
+                    durationMs = System.currentTimeMillis() - t0
+                )
+            }
+
+            "switch_tab" -> {
+                val req = action.tabId.orEmpty()
+                val ok = withContext(Dispatchers.Main) { switchTab(req) }
+                delay(260L)
+                val afterHash = if (ok) captureDomSnapshot(req, includeScreenshot = false).domHash else domHashBefore
+                BrowserActionExecResult(
+                    ok = ok,
+                    reasonCode = if (ok) "OK" else "TAB_NOT_FOUND",
+                    method = "SWITCH_TAB",
+                    details = req,
+                    domHashBefore = domHashBefore,
+                    domHashAfter = afterHash,
+                    durationMs = System.currentTimeMillis() - t0
+                )
+            }
+
+            "close_tab" -> {
+                val req = action.tabId?.takeIf { it.isNotBlank() } ?: activeId
+                val ok = withContext(Dispatchers.Main) { closeTab(req) }
+                BrowserActionExecResult(
+                    ok = ok,
+                    reasonCode = if (ok) "OK" else "TAB_CLOSE_FAILED",
+                    method = "CLOSE_TAB",
+                    details = req,
+                    durationMs = System.currentTimeMillis() - t0
+                )
+            }
+
+            "click" -> {
+                val elId = action.elId ?: -1
+                if (elId <= 0 && action.label.isBlank()) {
+                    return BrowserActionExecResult(false, "MISSING_EL_ID", "JS_CLICK")
+                }
+                val raw = evalJs(targetTabId, ProBrowserDomScript.clickElementJs(elId, action.label))
+                val obj = runCatching { JSONObject(unquoteJsString(raw)) }.getOrElse { JSONObject() }
+                val ok = obj.optBoolean("ok", false)
+                delay(if (ok) 550L else 120L)
+                if (ok) waitForLoadIdle(targetTabId, 4500L)
+                val afterHash = captureDomSnapshot(targetTabId, includeScreenshot = false).domHash
+                BrowserActionExecResult(
+                    ok = ok,
+                    reasonCode = obj.optString("reason", if (ok) "OK" else "CLICK_FAILED"),
+                    method = obj.optString("method", "JS_CLICK"),
+                    afterValue = obj.optString("label", ""),
+                    domHashBefore = domHashBefore,
+                    domHashAfter = afterHash,
+                    durationMs = System.currentTimeMillis() - t0,
+                    details = obj.optString("details", "")
+                )
+            }
+
+            "fill", "type" -> {
+                val elId = action.elId ?: -1
+                if (elId <= 0 && action.label.isBlank()) return BrowserActionExecResult(false, "MISSING_EL_ID", "NATIVE_SETTER")
+                val raw = evalJs(targetTabId, ProBrowserDomScript.fillElementJs(elId, action.text.orEmpty(), action.submit, action.label))
+                val obj = runCatching { JSONObject(unquoteJsString(raw)) }.getOrElse { JSONObject() }
+                val ok = obj.optBoolean("ok", false)
+                if (action.submit && ok) {
+                    delay(500L)
+                    waitForLoadIdle(targetTabId, 5000L)
+                } else {
+                    delay(180L)
+                }
+                val afterHash = captureDomSnapshot(targetTabId, includeScreenshot = false).domHash
+                BrowserActionExecResult(
+                    ok = ok,
+                    reasonCode = obj.optString("reason", if (ok) "OK" else "FILL_FAILED"),
+                    method = obj.optString("method", "NATIVE_SETTER"),
+                    beforeValue = obj.optString("before", ""),
+                    afterValue = obj.optString("after", ""),
+                    domHashBefore = domHashBefore,
+                    domHashAfter = afterHash,
+                    durationMs = System.currentTimeMillis() - t0,
+                    details = obj.optString("details", "")
+                )
+            }
+
+            "fill_secret" -> {
+                val elId = action.elId ?: -1
+                val sid = action.secretId.orEmpty().ifBlank { getDefaultIdentity(context)?.id.orEmpty() }
+                val field = action.field.orEmpty().ifBlank { "email" }
+                val secretVal = ProSecretsVault.getSecretFieldValue(context, sid, field)
+                    ?: return BrowserActionExecResult(
+                        false, "SECRET_MISSING", "VAULT_LOOKUP",
+                        details = "secretId=$sid field=$field",
+                        durationMs = System.currentTimeMillis() - t0,
+                        isSecret = true
+                    )
+                val raw = evalJs(
+                    targetTabId,
+                    ProBrowserDomScript.fillElementJs(elId, secretVal, action.submit, "${action.label} $field")
+                )
+                val obj = runCatching { JSONObject(unquoteJsString(raw)) }.getOrElse { JSONObject() }
+                val ok = obj.optBoolean("ok", false)
+                if (action.submit && ok) {
+                    delay(550L)
+                    waitForLoadIdle(targetTabId, 5500L)
+                } else {
+                    delay(180L)
+                }
+                val afterHash = captureDomSnapshot(targetTabId, includeScreenshot = false).domHash
+                BrowserActionExecResult(
+                    ok = ok,
+                    reasonCode = obj.optString("reason", if (ok) "OK" else "FILL_SECRET_FAILED"),
+                    method = "VAULT_${obj.optString("method", "SET")}",
+                    beforeValue = "[MASKED]",
+                    afterValue = if (ok) "[SECRET_SET:$field]" else "[FAILED]",
+                    domHashBefore = domHashBefore,
+                    domHashAfter = afterHash,
+                    durationMs = System.currentTimeMillis() - t0,
+                    isSecret = true
+                )
+            }
+
+            "select_option" -> {
+                val elId = action.elId ?: -1
+                val raw = evalJs(targetTabId, ProBrowserDomScript.selectOptionJs(elId, action.text.orEmpty()))
+                val obj = runCatching { JSONObject(unquoteJsString(raw)) }.getOrElse { JSONObject() }
+                val ok = obj.optBoolean("ok", false)
+                delay(220L)
+                BrowserActionExecResult(
+                    ok = ok,
+                    reasonCode = obj.optString("reason", if (ok) "OK" else "SELECT_FAILED"),
+                    method = "SELECT_OPTION",
+                    afterValue = obj.optString("after", ""),
+                    domHashBefore = domHashBefore,
+                    domHashAfter = captureDomSnapshot(targetTabId, includeScreenshot = false).domHash,
+                    durationMs = System.currentTimeMillis() - t0
+                )
+            }
+
+            "scroll" -> {
+                val raw = evalJs(targetTabId, ProBrowserDomScript.scrollJs(action.direction ?: "down"))
+                val obj = runCatching { JSONObject(unquoteJsString(raw)) }.getOrElse { JSONObject() }
+                delay(280L)
+                val afterHash = captureDomSnapshot(targetTabId, includeScreenshot = false).domHash
+                BrowserActionExecResult(
+                    ok = obj.optBoolean("ok", true),
+                    reasonCode = obj.optString("reason", "OK"),
+                    method = "WINDOW_SCROLL",
+                    beforeValue = obj.optString("before", ""),
+                    afterValue = obj.optString("after", ""),
+                    domHashBefore = domHashBefore,
+                    domHashAfter = afterHash,
+                    durationMs = System.currentTimeMillis() - t0
+                )
+            }
+
+            "press_enter" -> {
+                val raw = evalJs(targetTabId, ProBrowserDomScript.PRESS_ENTER_JS)
+                val obj = runCatching { JSONObject(unquoteJsString(raw)) }.getOrElse { JSONObject() }
+                delay(650L)
+                waitForLoadIdle(targetTabId, 5000L)
+                BrowserActionExecResult(
+                    ok = obj.optBoolean("ok", true),
+                    reasonCode = "OK",
+                    method = "DISPATCH_ENTER",
+                    domHashBefore = domHashBefore,
+                    domHashAfter = captureDomSnapshot(targetTabId, includeScreenshot = false).domHash,
+                    durationMs = System.currentTimeMillis() - t0
+                )
+            }
+
+            "go_back" -> {
+                val ok = withContext(Dispatchers.Main) { goBack(targetTabId) }
+                if (ok) {
+                    delay(400L)
+                    waitForLoadIdle(targetTabId, 5000L)
+                }
+                BrowserActionExecResult(
+                    ok = ok,
+                    reasonCode = if (ok) "OK" else "NO_HISTORY",
+                    method = "HISTORY_BACK",
+                    domHashBefore = domHashBefore,
+                    domHashAfter = captureDomSnapshot(targetTabId, includeScreenshot = false).domHash,
+                    durationMs = System.currentTimeMillis() - t0
+                )
+            }
+
+            "reload" -> {
+                withContext(Dispatchers.Main) { reload(targetTabId) }
+                delay(500L)
+                waitForLoadIdle(targetTabId, 6500L)
+                BrowserActionExecResult(
+                    ok = true,
+                    reasonCode = "OK",
+                    method = "RELOAD",
+                    durationMs = System.currentTimeMillis() - t0
+                )
+            }
+
+            "wait_ms" -> {
+                val ms = (action.ms ?: 1200L).coerceIn(200L, 6000L)
+                delay(ms)
+                BrowserActionExecResult(
+                    ok = true,
+                    reasonCode = "OK",
+                    method = "WAIT",
+                    durationMs = ms
+                )
+            }
+
+            "save_memory" -> {
+                val k = (action.memoryKey?.ifBlank { action.label } ?: "note").trim()
+                val v = action.text.orEmpty().trim()
+                if (v.isNotBlank()) {
+                    if (_memoryFlow.value[k] == v) {
+                        BrowserActionExecResult(true, "ALREADY_SAVED", "SAVE_MEMORY", afterValue = k, details = "موجود مسبقاً")
+                    } else {
+                        updateMemory(mapOf(k to v))
+                        BrowserActionExecResult(true, "OK", "SAVE_MEMORY", afterValue = k)
+                    }
+                } else {
+                    BrowserActionExecResult(false, "EMPTY_VALUE", "SAVE_MEMORY")
+                }
+            }
+
+            "save_secret" -> {
+                val tabUrl = tabsMap[targetTabId]?.info?.url.orEmpty()
+                val host = runCatching { android.net.Uri.parse(action.url ?: tabUrl).host.orEmpty() }.getOrDefault("")
+                val saved = ProSecretsVault.mergeCapturedSecret(
+                    context = context,
+                    siteOrPackage = action.secretSite ?: host.ifBlank { "web" },
+                    url = action.url ?: tabUrl,
+                    email = action.secretEmail.orEmpty(),
+                    username = action.secretUsername.orEmpty(),
+                    password = action.secretPassword.orEmpty(),
+                    apiTokenOrKey = action.secretToken ?: action.text.orEmpty(),
+                    titleHint = action.secretTitle ?: action.label,
+                    category = if (!action.secretToken.isNullOrBlank()) SecretEntry.CATEGORY_API_KEY else SecretEntry.CATEGORY_ACCOUNT,
+                    autoCaptured = false
+                )
+                if (saved != null && saved.apiTokenOrKey.isNotBlank()) {
+                    updateMemory(mapOf(saved.title to saved.apiTokenOrKey))
+                }
+                BrowserActionExecResult(
+                    ok = saved != null,
+                    reasonCode = if (saved != null) "OK" else "SECRET_SAVE_FAILED",
+                    method = "SAVE_SECRET",
+                    isSecret = true
+                )
+            }
+
+            "handoff_to_floating" -> {
+                val taskNote = action.text?.trim().orEmpty().ifBlank { action.label }
+                if (taskNote.isNotBlank()) {
+                    updateMemory(mapOf("مهمة_العائم_المسندة" to taskNote))
+                }
+                val launched = runCatching {
+                    val intent = android.content.Intent(
+                        context,
+                        app.nasaqdeck.android.pro.FloatingAiAssistantService::class.java
+                    ).apply {
+                        putExtra(app.nasaqdeck.android.pro.FloatingAiAssistantService.EXTRA_START_EXPANDED, true)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
+                    else context.startService(intent)
+                    true
+                }.getOrDefault(false)
+                BrowserActionExecResult(
+                    ok = launched,
+                    reasonCode = if (launched) "OK" else "HANDOFF_FAILED",
+                    method = "HANDOFF_FLOATING",
+                    afterValue = taskNote.take(80),
+                    durationMs = System.currentTimeMillis() - t0
+                )
+            }
+
+            "need_user_help", "done" -> BrowserActionExecResult(true, "OK", type.uppercase())
+
+            else -> BrowserActionExecResult(false, "UNKNOWN_ACTION", type, details = type)
+        }
+    }
+}
+

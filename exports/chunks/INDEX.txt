@@ -1,0 +1,86 @@
+# NasaqDeck PRO — Split Source Chunks (< 27KB each)
+# Note: GeminiApiKeySlot is inside ProSecretsVault.kt; FloatingTimerService & ScreenshotWatcherService are inside OverlayAndScreenshotServices.kt; PermissionsGateHelper is inside PermissionsGateScreen.kt.
+
+## Part 3 — Screens & MainActivity
+- MainActivity.kt.txt (22397B, L1-378): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/MainActivity.kt.txt
+- MediaGalleryScreen.kt_p1of4.txt (25102B, L1-552): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/MediaGalleryScreen.kt_p1of4.txt
+- MediaGalleryScreen.kt_p2of4.txt (25083B, L553-1002): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/MediaGalleryScreen.kt_p2of4.txt
+- MediaGalleryScreen.kt_p3of4.txt (25011B, L1003-1388): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/MediaGalleryScreen.kt_p3of4.txt
+- MediaGalleryScreen.kt_p4of4.txt (9777B, L1389-1608): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/MediaGalleryScreen.kt_p4of4.txt
+- TasksAlarmScreen.kt.txt (12695B, L1-259): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/TasksAlarmScreen.kt.txt
+- LiveScannerScreen.kt_p1of2.txt (25079B, L1-468): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/LiveScannerScreen.kt_p1of2.txt
+- LiveScannerScreen.kt_p2of2.txt (5907B, L469-624): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/LiveScannerScreen.kt_p2of2.txt
+- PdfVoiceReaderScreen.kt_p1of3.txt (25133B, L1-567): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/PdfVoiceReaderScreen.kt_p1of3.txt
+- PdfVoiceReaderScreen.kt_p2of3.txt (25051B, L568-966): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/PdfVoiceReaderScreen.kt_p2of3.txt
+- PdfVoiceReaderScreen.kt_p3of3.txt (11979B, L967-1228): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/PdfVoiceReaderScreen.kt_p3of3.txt
+- MikrotikPortalScreen.kt.txt (19405B, L1-450): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/MikrotikPortalScreen.kt.txt
+- AccountSyncScreen.kt_p1of2.txt (25089B, L1-448): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/AccountSyncScreen.kt_p1of2.txt
+- AccountSyncScreen.kt_p2of2.txt (11247B, L449-639): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/AccountSyncScreen.kt_p2of2.txt
+- VoiceMemoScreen.kt_p1of3.txt (25086B, L1-565): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/VoiceMemoScreen.kt_p1of3.txt
+- VoiceMemoScreen.kt_p2of3.txt (25123B, L566-1011): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/VoiceMemoScreen.kt_p2of3.txt
+- VoiceMemoScreen.kt_p3of3.txt (13768B, L1012-1235): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/VoiceMemoScreen.kt_p3of3.txt
+- SourceStudyScreen.kt_p1of3.txt (25028B, L1-524): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/SourceStudyScreen.kt_p1of3.txt
+- SourceStudyScreen.kt_p2of3.txt (25086B, L525-975): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/SourceStudyScreen.kt_p2of3.txt
+- SourceStudyScreen.kt_p3of3.txt (18887B, L976-1295): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part3-screens/SourceStudyScreen.kt_p3of3.txt
+
+## Part 4 — Infrastructure & Services
+- NasaqApplication.kt.txt (5963B, L1-130): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part4-infra/NasaqApplication.kt.txt
+- Theme.kt.txt (1115B, L1-36): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part4-infra/Theme.kt.txt
+- DeveloperAboutDialog.kt.txt (5463B, L1-129): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part4-infra/DeveloperAboutDialog.kt.txt
+- ForceUpdateDialog.kt.txt (14850B, L1-303): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part4-infra/ForceUpdateDialog.kt.txt
+- LockHelper.kt.txt (6382B, L1-160): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part4-infra/LockHelper.kt.txt
+- OverlayAndScreenshotServices.kt.txt (12342B, L1-326): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part4-infra/OverlayAndScreenshotServices.kt.txt
+- PermissionsGateScreen.kt_p1of2.txt (25085B, L1-520): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part4-infra/PermissionsGateScreen.kt_p1of2.txt
+- PermissionsGateScreen.kt_p2of2.txt (8165B, L521-682): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part4-infra/PermissionsGateScreen.kt_p2of2.txt
+
+## Part 5 — Pro Core (AI/Browser/Vault/Diagnostics)
+- FloatingAiAssistantService.kt_p1of4.txt (25109B, L1-637): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/FloatingAiAssistantService.kt_p1of4.txt
+- FloatingAiAssistantService.kt_p2of4.txt (25128B, L638-1241): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/FloatingAiAssistantService.kt_p2of4.txt
+- FloatingAiAssistantService.kt_p3of4.txt (25100B, L1242-1771): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/FloatingAiAssistantService.kt_p3of4.txt
+- FloatingAiAssistantService.kt_p4of4.txt (3881B, L1772-1867): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/FloatingAiAssistantService.kt_p4of4.txt
+- ProAiAssistantScreen.kt_p1of4.txt (25092B, L1-458): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/ProAiAssistantScreen.kt_p1of4.txt
+- ProAiAssistantScreen.kt_p2of4.txt (25110B, L459-824): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/ProAiAssistantScreen.kt_p2of4.txt
+- ProAiAssistantScreen.kt_p3of4.txt (25111B, L825-1226): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/ProAiAssistantScreen.kt_p3of4.txt
+- ProAiAssistantScreen.kt_p4of4.txt (10977B, L1227-1420): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/ProAiAssistantScreen.kt_p4of4.txt
+- ProBrowserAgentService.kt_p1of3.txt (25033B, L1-499): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/ProBrowserAgentService.kt_p1of3.txt
+- ProBrowserAgentService.kt_p2of3.txt (25106B, L500-845): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/ProBrowserAgentService.kt_p2of3.txt
+- ProBrowserAgentService.kt_p3of3.txt (16019B, L846-1104): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/ProBrowserAgentService.kt_p3of3.txt
+- ProBrowserManager.kt_p1of3.txt (25108B, L1-656): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/ProBrowserManager.kt_p1of3.txt
+- ProBrowserManager.kt_p2of3.txt (25135B, L657-1206): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/ProBrowserManager.kt_p2of3.txt
+- ProBrowserManager.kt_p3of3.txt (15548B, L1207-1528): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/ProBrowserManager.kt_p3of3.txt
+- ProSecretsVault.kt_p1of2.txt (25074B, L1-561): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/ProSecretsVault.kt_p1of2.txt
+- ProSecretsVault.kt_p2of2.txt (20634B, L562-1018): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/ProSecretsVault.kt_p2of2.txt
+- ProContextDriftInspector.kt.txt (13442B, L1-304): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/ProContextDriftInspector.kt.txt
+- ProUnifiedDiagnostics.kt.txt (15084B, L1-261): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/ProUnifiedDiagnostics.kt.txt
+- ProAiStorage.kt.txt (17116B, L1-378): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part5-pro/ProAiStorage.kt.txt
+
+## Part 2 Rest — Other Non-Admin Android Pro Files
+- app_build.gradle.kts.txt (8095B, L1-214): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/app_build.gradle.kts.txt
+- app_proguard-rules.pro.txt (364B, L1-8): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/app_proguard-rules.pro.txt
+- app_src_main_AndroidManifest.xml.txt (9486B, L1-209): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/app_src_main_AndroidManifest.xml.txt
+- alarm_TaskAlarmEngine.kt.txt (24369B, L1-571): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/alarm_TaskAlarmEngine.kt.txt
+- cloud_CloudSyncManager.kt_p1of2.txt (25018B, L1-529): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/cloud_CloudSyncManager.kt_p1of2.txt
+- cloud_CloudSyncManager.kt_p2of2.txt (15584B, L530-812): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/cloud_CloudSyncManager.kt_p2of2.txt
+- data_NasaqStorage.kt.txt (6629B, L1-177): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/data_NasaqStorage.kt.txt
+- diagnostics_TempDiagnosticsInspector.kt.txt (21972B, L1-485): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/diagnostics_TempDiagnosticsInspector.kt.txt
+- firebase_ForceUpdateManager.kt.txt (13090B, L1-290): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/firebase_ForceUpdateManager.kt.txt
+- firebase_NasaqFirebaseMessagingService.kt.txt (3657B, L1-89): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/firebase_NasaqFirebaseMessagingService.kt.txt
+- ui_screens_NetworkModeScreen.kt.txt (19059B, L1-387): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/ui_screens_NetworkModeScreen.kt.txt
+- ui_screens_ProAiBrowserScreen.kt_p1of4.txt (25081B, L1-474): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/ui_screens_ProAiBrowserScreen.kt_p1of4.txt
+- ui_screens_ProAiBrowserScreen.kt_p2of4.txt (25063B, L475-890): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/ui_screens_ProAiBrowserScreen.kt_p2of4.txt
+- ui_screens_ProAiBrowserScreen.kt_p3of4.txt (25100B, L891-1202): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/ui_screens_ProAiBrowserScreen.kt_p3of4.txt
+- ui_screens_ProAiBrowserScreen.kt_p4of4.txt (7100B, L1203-1320): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/ui_screens_ProAiBrowserScreen.kt_p4of4.txt
+- ui_screens_ShortcutsAndExitScreen.kt_p1of2.txt (25124B, L1-433): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/ui_screens_ShortcutsAndExitScreen.kt_p1of2.txt
+- ui_screens_ShortcutsAndExitScreen.kt_p2of2.txt (6610B, L434-563): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/ui_screens_ShortcutsAndExitScreen.kt_p2of2.txt
+- app_src_main_res_drawable_ic_launcher_background.xml.txt (404B, L1-9): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/app_src_main_res_drawable_ic_launcher_background.xml.txt
+- app_src_main_res_drawable_ic_launcher_foreground.xml.txt (1035B, L1-28): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/app_src_main_res_drawable_ic_launcher_foreground.xml.txt
+- app_src_main_res_mipmap-anydpi-v26_ic_launcher.xml.txt (379B, L1-6): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/app_src_main_res_mipmap-anydpi-v26_ic_launcher.xml.txt
+- app_src_main_res_values_strings.xml.txt (631B, L1-7): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/app_src_main_res_values_strings.xml.txt
+- app_src_main_res_values_themes.xml.txt (370B, L1-8): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/app_src_main_res_values_themes.xml.txt
+- app_src_main_res_xml_accessibility_lock_config.xml.txt (738B, L1-12): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/app_src_main_res_xml_accessibility_lock_config.xml.txt
+- app_src_main_res_xml_device_admin_lock.xml.txt (291B, L1-7): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/app_src_main_res_xml_device_admin_lock.xml.txt
+- app_src_main_res_xml_file_paths.xml.txt (534B, L1-9): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/app_src_main_res_xml_file_paths.xml.txt
+- build.gradle.kts.txt (358B, L1-7): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/build.gradle.kts.txt
+- gradle_wrapper_gradle-wrapper.properties.txt (346B, L1-8): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/gradle_wrapper_gradle-wrapper.properties.txt
+- gradle.properties.txt (264B, L1-6): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/gradle.properties.txt
+- settings.gradle.kts.txt (661B, L1-26): https://raw.githubusercontent.com/sdxdxa56-design/jdjsjsh/main/exports/chunks/part2-rest/settings.gradle.kts.txt

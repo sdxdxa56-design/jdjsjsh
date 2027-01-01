@@ -1,0 +1,419 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/ProAiBrowserScreen.kt
+// Chunk: 2/4 | Lines: 475-890 (of 1320)
+
+                                        if (dl.status == BrowserDownloadStatus.DOWNLOADING) {
+                                            if (dl.progressPercent >= 0) {
+                                                LinearProgressIndicator(
+                                                    progress = { (dl.progressPercent / 100f).coerceIn(0f, 1f) },
+                                                    color = NasaqTeal,
+                                                    modifier = Modifier.fillMaxWidth().height(3.dp)
+                                                )
+                                            } else {
+                                                LinearProgressIndicator(color = NasaqTeal, modifier = Modifier.fillMaxWidth().height(3.dp))
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (dl.status == BrowserDownloadStatus.COMPLETED) {
+                                                TextButton(
+                                                    onClick = { ProBrowserDownloads.openDownloadedFile(context, dl) },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                                ) { Text("فتح", fontSize = 10.5.sp, color = Color(0xFF38BDF8)) }
+                                                if (dl.isAnalyzableCode && onOpenSourceStudy != null) {
+                                                    TextButton(
+                                                        onClick = {
+                                                            ProBrowserDownloads.resolveReadableUri(context, dl)?.let { uri ->
+                                                                ProBrowserDownloads.requestAnalyzeInSourceStudy(uri)
+                                                                showDownloadsSheet = false
+                                                                onOpenSourceStudy()
+                                                            }
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                                    ) { Text("تحليل الأكواد", fontSize = 10.5.sp, color = Color(0xFFC4B5FD), fontWeight = FontWeight.Bold) }
+                                                }
+                                            }
+                                            TextButton(
+                                                onClick = { ProBrowserDownloads.deleteItem(context, dl.id) },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                            ) { Text("حذف", fontSize = 10.5.sp, color = Color(0xFFF87171)) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2c. Quick AI Key Setup & Auto-Capture Wizard (honest alternative to prohibited CAPTCHA/auto-signup scraping)
+        AnimatedVisibility(visible = showKeyWizard) {
+            Surface(color = Color(0xFF14182D)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("معالج إضافة مفاتيح الذكاء السريع (احفظ مفتاحاً احتياطياً!)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = NasaqGold)
+                        TextButton(onClick = { showKeyWizard = false }, contentPadding = PaddingValues(0.dp)) {
+                            Text("إغلاق", fontSize = 11.sp, color = NasaqMuted)
+                        }
+                    }
+                    Text(
+                        "افتح صفحة المفاتيح الرسمية للمزود بضغطة واحدة، أنشئ/انسخ المفتاح ثم الصقه هنا لحفظه وفحصه فوراً في الخزنة (لا يمكن تجاوز CAPTCHA/2FA للتسجيل التلقائي).",
+                        fontSize = 10.sp,
+                        color = NasaqMuted,
+                        lineHeight = 14.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        listOf(
+                            "Gemini" to "https://aistudio.google.com/apikey",
+                            "Groq (مجاني سريع)" to "https://console.groq.com/keys",
+                            "OpenRouter" to "https://openrouter.ai/keys",
+                            "DeepSeek" to "https://platform.deepseek.com/api_keys",
+                            "OpenAI" to "https://platform.openai.com/api-keys"
+                        ).forEach { (name, url) ->
+                            AssistChip(
+                                onClick = {
+                                    ProBrowserManager.createTab(context, url, switchTo = true, desktopMode = true)
+                                    showKeyWizard = false
+                                    toastMsg = "تم فتح لوحة مفاتيح $name — انسخ المفتاح ثم اضغط لصق في المعالج ✓"
+                                },
+                                label = { Text(name, fontSize = 10.sp) }
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = wizardKeyInput,
+                            onValueChange = { wizardKeyInput = it },
+                            placeholder = { Text("الصق مفتاح API (AIza / AQ. / gsk_ / sk-or- / sk-...)", fontSize = 10.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            enabled = !wizardBusy && wizardKeyInput.trim().length >= 16,
+                            onClick = {
+                                val raw = wizardKeyInput.trim()
+                                wizardBusy = true
+                                wizardStatus = "جاري الحفظ وفحص الاتصال..."
+                                scope.launch {
+                                    ProSecretsVault.addOrActivateGeminiKey(context, raw)
+                                    val (ok, msg) = ProGeminiClient.verifyApiKey(context, raw, "")
+                                    wizardBusy = false
+                                    wizardStatus = msg
+                                    if (ok) wizardKeyInput = ""
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = NasaqTeal, contentColor = Color(0xFF041311))
+                        ) {
+                            Text(if (wizardBusy) "..." else "حفظ وفحص", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    wizardStatus?.let { st ->
+                        Text(st, fontSize = 10.sp, color = Color(0xFF5EEAD4))
+                    }
+                }
+            }
+        }
+
+        // Honest Google WebView Sign-In Rejection Banner (with 1-tap Chrome fallback)
+        AnimatedVisibility(visible = activeTab?.isGoogleBlocked == true) {
+            Surface(color = Color(0xFF3A1D0D)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        "⚠ Google حظرت تسجيل الدخول داخل المتصفح المدمج (سياسة أمان WebView). افتح الصفحة في Chrome وسجّل دخولك بأمان مع الدائرة العائمة.",
+                        color = Color(0xFFFED7AA),
+                        fontSize = 11.2.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = {
+                                activeTab?.let { ProBrowserManager.openInExternalChrome(context, it.url) }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEA580C)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Default.OpenInBrowser, null, Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("فتح في Chrome", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                activeTab?.let { ProBrowserManager.toggleDesktopMode(it.id) }
+                            },
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text("وضع الكمبيوتر", fontSize = 10.5.sp, color = Color(0xFFFDE68A))
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                activeTab?.let { copyText("رابط الصفحة", it.url) }
+                            },
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text("نسخ الرابط", fontSize = 10.5.sp, color = Color(0xFF93C5FD))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Honest Cloudflare / Bot Challenge Banner (cannot & will not auto-bypass)
+        val isCloudflareChallenge = activeTab != null && (
+            activeTab.url.contains("challenges.cloudflare.com", ignoreCase = true) ||
+                activeTab.url.contains("__cf_chl", ignoreCase = true) ||
+                activeTab.title.contains("just a moment", ignoreCase = true) ||
+                activeTab.title.contains("checking your browser", ignoreCase = true) ||
+                activeTab.title.contains("attention required", ignoreCase = true)
+            )
+        AnimatedVisibility(visible = isCloudflareChallenge) {
+            Surface(color = Color(0xFF1E293B)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "🛡 تحقق أمان Cloudflare — أكمل التحقق يدوياً أو افتح الصفحة في Chrome ثم تابع.",
+                        color = Color(0xFFFDE68A),
+                        fontSize = 11.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { activeTab?.let { ProBrowserManager.openInExternalChrome(context, it.url) } },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("Chrome", fontSize = 11.sp, color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 3. Live Persistent WebView Viewport
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .background(Color.White)
+        ) {
+            if (activeTab != null) {
+                key(activeTab.id) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            FrameLayout(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                ProBrowserManager.getTabWebView(activeTab.id)?.let { wv ->
+                                    addView(
+                                        wv,
+                                        FrameLayout.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                    )
+                                }
+                            }
+                        },
+                        update = { container ->
+                            val wv = ProBrowserManager.getTabWebView(activeTab.id)
+                            if (wv != null && (container.childCount == 0 || container.getChildAt(0) !== wv)) {
+                                container.removeAllViews()
+                                container.addView(
+                                    wv,
+                                    FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+
+            // Floating Chrome-Fullscreen exit & translate pill
+            if (chromeFullscreen) {
+                Surface(
+                    color = Color(0xE60B1220),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, NasaqTeal.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                activeTab?.let {
+                                    ProBrowserManager.translateTabToArabic(it.id)
+                                    toastMsg = if (it.isTranslated) "↩ تمت استعادة النص الأصلي بدون إعادة تحميل" else "🌐 جاري ترجمة الصفحة فورياً بدون إعادة تحميل..."
+                                }
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Translate,
+                                contentDescription = "ترجمة",
+                                tint = if (activeTab?.isTranslated == true) Color(0xFF34D399) else NasaqGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { chromeFullscreen = false },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.FullscreenExit, contentDescription = "إظهار الأدوات", tint = NasaqTeal, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+
+            // Optional floating toast banner inside browser
+            toastMsg?.let { msg ->
+                Surface(
+                    color = Color(0xE60B1220),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(8.dp)
+                        .clickable { toastMsg = null }
+                ) {
+                    Text(msg, color = Color(0xFF5EEAD4), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                }
+            }
+        }
+
+        // 4. Bottom AI Command Dock (collapsible in fullscreen for full Chrome-like browsing!)
+        AnimatedVisibility(visible = !chromeFullscreen) {
+        Surface(color = NasaqSurface, tonalElevation = 8.dp) {
+            Column(Modifier.fillMaxWidth()) {
+                // Status & Drawer Toggle Strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF0E1A2E))
+                        .clickable { panelExpanded = !panelExpanded }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val dotColor = when (agentState.status) {
+                        BrowserAgentRunStatus.RUNNING -> NasaqGold
+                        BrowserAgentRunStatus.PAUSED_USER_HELP -> Color(0xFFF97316)
+                        BrowserAgentRunStatus.COMPLETED -> Color(0xFF34D399)
+                        BrowserAgentRunStatus.FAILED -> Color(0xFFF87171)
+                        else -> NasaqTeal
+                    }
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        agentState.statusMessage,
+                        fontSize = 11.sp,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (agentState.status == BrowserAgentRunStatus.PAUSED_USER_HELP) {
+                        TextButton(
+                            onClick = { ProBrowserAgentService.resumeTask(context) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Text("متابعة ▶", color = Color(0xFF34D399), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (agentState.status == BrowserAgentRunStatus.RUNNING) {
+                        TextButton(
+                            onClick = { ProBrowserAgentService.stopTask(context) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Text("إيقاف ⏹", color = Color(0xFFF87171), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Icon(
+                        if (panelExpanded) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+                        contentDescription = "فتح اللوحة",
+                        tint = NasaqTeal,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                // Expandable 3-Tab Workspace Panel
+                AnimatedVisibility(visible = panelExpanded) {
+                    Column(Modifier.fillMaxWidth().height(250.dp)) {
+                        TabRow(
+                            selectedTabIndex = panelTab,
+                            containerColor = Color(0xFF0B1324),
+                            contentColor = NasaqTeal
+                        ) {
+                            Tab(selected = panelTab == 0, onClick = { panelTab = 0 }, text = { Text("المحادثة (${chatMessages.size})", fontSize = 11.sp) })
+                            Tab(selected = panelTab == 1, onClick = { panelTab = 1; secrets = ProSecretsVault.loadSecrets(context) }, text = { Text("الأسرار (${secrets.size})", fontSize = 11.sp) })
+                            Tab(selected = panelTab == 2, onClick = { panelTab = 2; traceStats = ProBrowserTraceRecorder.getStats(context) }, text = { Text("فاحص الأداء", fontSize = 11.sp) })
+                        }
+
+                        when (panelTab) {
+                            // Sub-tab 0: Chat & Live Execution Log
+                            0 -> {
+                                Column(Modifier.fillMaxSize().padding(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            if (workingMemory.isNotEmpty()) "ذاكرة مشتركة: ${workingMemory.size} عنصر" else "يعمل بالخلفية مع إشعار عند الانتهاء",
+                                            fontSize = 10.sp,
+                                            color = NasaqGold
+                                        )
+                                        Row {
+                                            TextButton(
+                                                onClick = { copyText("محادثة المتصفح", ProBrowserManager.formatChatAsText()) },
+                                                contentPadding = PaddingValues(horizontal = 6.dp)
+                                            ) { Text("نسخ", fontSize = 10.5.sp, color = Color(0xFF38BDF8)) }
+                                            TextButton(
+                                                onClick = {
+                                                    ProBrowserManager.startNewSharedConversation(context)
+                                                    toastMsg = "تم بدء محادثة موحّدة جديدة مع العائم ✓"
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 6.dp)
+                                            ) { Text("محادثة جديدة", fontSize = 10.5.sp, color = Color(0xFF34D399)) }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(bottom = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("📌 وسم خطأ:", fontSize = 9.5.sp, color = Color(0xFFFBBF24))
+                                        listOf("لخبط المشروع", "فتح مخزن جديد", "وقف ينتظر", "ما فهم طلبي").forEach { tag ->
+                                            Surface(
+                                                color = Color(0xFF332115),
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f)),
+                                                modifier = Modifier.clickable {
+                                                    val tabsSum = tabs.joinToString(" | ") { "${it.title.take(24)} (${it.url.take(45)})" }

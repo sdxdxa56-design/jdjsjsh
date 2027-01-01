@@ -1,0 +1,121 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/ProAiBrowserScreen.kt
+// Chunk: 4/4 | Lines: 1203-1320 (of 1320)
+
+                                                    toastMsg = "تم نسخ كل التقارير الشاملة + تدقيق المهمة ($len حرف) ✓"
+                                                },
+                                                modifier = Modifier.weight(1.4f),
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED))
+                                            ) {
+                                                Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("نسخ كل التقارير (شامل + تدقيق)", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    humanityMetrics = ProHumanityInspector.analyze(context)
+                                                    showTracePreview = !showTracePreview
+                                                },
+                                                modifier = Modifier.weight(0.7f)
+                                            ) { Text(if (showTracePreview) "إخفاء" else "عرض", fontSize = 11.sp) }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    ProBrowserTraceRecorder.clearAll(context)
+                                                    traceStats = ProBrowserTraceRecorder.getStats(context)
+                                                    humanityMetrics = ProHumanityInspector.analyze(context)
+                                                    showTracePreview = false
+                                                }
+                                            ) { Text("مسح", fontSize = 11.sp, color = Color(0xFFF87171)) }
+                                        }
+                                    }
+                                    if (showTracePreview) {
+                                        item {
+                                            Surface(color = Color(0xFF070B14), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                                Text(
+                                                    ProBrowserTraceRecorder.formatReport(context, maxRuns = 2).take(3500),
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 9.3.sp,
+                                                    color = Color(0xFFCBD5E1),
+                                                    modifier = Modifier.padding(8.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Quick Preset & Multi-Account Chips (only when idle & collapsed for clean UI)
+                if (!panelExpanded && agentState.status != BrowserAgentRunStatus.RUNNING) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        listOf(
+                            "AI Studio" to "https://aistudio.google.com",
+                            "GitHub" to "https://github.com",
+                            "Render" to "https://dashboard.render.com"
+                        ).forEach { (name, url) ->
+                            SuggestionChip(
+                                onClick = { activeTab?.let { ProBrowserManager.navigate(it.id, url) } },
+                                label = { Text(name, fontSize = 10.5.sp) }
+                            )
+                        }
+                        linkedGoogleEmails.take(4).forEach { acc ->
+                            SuggestionChip(
+                                onClick = { copyText("إيميل Google", acc.email) },
+                                label = { Text("✉ ${acc.label.ifBlank { acc.email.substringBefore('@') }}", fontSize = 10.sp) }
+                            )
+                        }
+                    }
+                }
+
+                // Command Input Row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = commandInput,
+                        onValueChange = { commandInput = it },
+                        placeholder = { Text("أعطِ أمراً للذكاء (يعمل حتى لو أغلقت التطبيق)...", fontSize = 11.5.sp) },
+                        singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { runCommand(commandInput) }),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            if (agentState.status == BrowserAgentRunStatus.RUNNING) {
+                                ProBrowserAgentService.stopTask(context)
+                            } else {
+                                runCommand(commandInput)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (agentState.status == BrowserAgentRunStatus.RUNNING) Color(0xFFDC2626) else NasaqTeal
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            if (agentState.status == BrowserAgentRunStatus.RUNNING) "إيقاف" else "تنفيذ",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+

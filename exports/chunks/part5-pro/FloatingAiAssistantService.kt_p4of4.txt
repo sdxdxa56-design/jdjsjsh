@@ -1,0 +1,99 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/pro/FloatingAiAssistantService.kt
+// Chunk: 4/4 | Lines: 1772-1867 (of 1867)
+
+                        method = "SAVE_MEMORY",
+                        reasonCode = if (ok) "OK" else "EMPTY_VALUE",
+                        details = "key=$k"
+                    )
+                }
+                "save_secret" -> {
+                    val saved = ProSecretsVault.mergeCapturedSecret(
+                        context = applicationContext,
+                        siteOrPackage = act.secretSite ?: act.url ?: "web",
+                        url = act.url.orEmpty(),
+                        email = act.secretEmail.orEmpty(),
+                        username = act.secretUsername.orEmpty(),
+                        password = act.secretPassword.orEmpty(),
+                        apiTokenOrKey = act.secretToken ?: act.text.orEmpty(),
+                        titleHint = act.secretTitle ?: act.label,
+                        category = act.secretCategory ?: SecretEntry.CATEGORY_API_KEY,
+                        autoCaptured = false
+                    )
+                    if (saved != null && !saved.apiTokenOrKey.isNullOrBlank()) {
+                        memoryUpdates[saved.title] = saved.apiTokenOrKey
+                    }
+                    ActionExecResult(
+                        ok = saved != null,
+                        method = "SAVE_SECRET",
+                        reasonCode = if (saved != null) "OK" else "SECRET_SAVE_FAILED",
+                        details = "title=${saved?.title.orEmpty()}"
+                    )
+                }
+                "wait_ms" -> {
+                    val waitMs = (act.ms ?: 1000L).coerceIn(150L, 4500L)
+                    delay(waitMs)
+                    ActionExecResult(
+                        ok = true,
+                        method = "WAIT",
+                        reasonCode = "OK",
+                        durationMs = waitMs
+                    )
+                }
+                else -> ActionExecResult(
+                    ok = false,
+                    method = "UNKNOWN",
+                    reasonCode = "UNKNOWN_ACTION_TYPE",
+                    details = act.type
+                )
+            }
+
+            ProAiTraceRecorder.recordActionResult(
+                context = applicationContext,
+                runId = runId,
+                step = step,
+                action = act,
+                targetSnapshot = targetSnap,
+                result = execResult
+            )
+
+            if (!execResult.ok) anyFailure = true
+            val tag = if (execResult.ok) "✓" else "✕"
+            val reasonTag = if (!execResult.ok || execResult.reasonCode == "SCREEN_UNCHANGED") {
+                " [${execResult.reasonCode}]"
+            } else ""
+            logs.add("$tag ${act.label.ifBlank { act.type }}$reasonTag")
+            TempDiagnosticsInspector.log(
+                "PRO_AI_ACT",
+                "$tag S$step ${act.type} [${execResult.reasonCode}] ${execResult.method} (${act.label})"
+            )
+            delay(420L)
+        }
+
+        if (memoryUpdates.isNotEmpty()) {
+            currentSession = ProAiStorage.updateSessionWorkingMemory(applicationContext, sessionId, memoryUpdates)
+        }
+
+        withContext(Dispatchers.Main) {
+            frame?.visibility = View.VISIBLE
+        }
+        return logs.joinToString(" | ") to anyFailure
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        activeTaskJob?.cancel()
+        serviceScope.cancel()
+        rootFrame?.let { runCatching { windowManager?.removeView(it) } }
+        rootFrame = null
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_STOP = "app.nasaqdeck.STOP_AI_ASSISTANT"
+        const val EXTRA_START_EXPANDED = "extra_start_expanded"
+
+        @Volatile
+        var isRunning: Boolean = false
+    }
+}
+

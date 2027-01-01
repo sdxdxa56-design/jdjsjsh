@@ -1,0 +1,227 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/VoiceMemoScreen.kt
+// Chunk: 3/3 | Lines: 1012-1235 (of 1235)
+
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = !pocketBusy && memos.isNotEmpty(),
+                                onClick = {
+                                    val todayCal = java.util.Calendar.getInstance().apply {
+                                        set(java.util.Calendar.HOUR_OF_DAY, 0)
+                                        set(java.util.Calendar.MINUTE, 0)
+                                        set(java.util.Calendar.SECOND, 0)
+                                    }.timeInMillis
+                                    val todays = memos.filter { it.createdAtMs >= todayCal }.ifEmpty { memos.take(5) }
+                                    val joined = todays.joinToString("\n") { "- [${it.category}] ${it.title}: ${it.body.take(300)}" }
+                                    pocketBusy = true
+                                    pocketSummary = "جاري تلخيص تسجيلات اليوم..."
+                                    memoScope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            ProAiProviderRouter.generate(
+                                                context = context,
+                                                preferredModel = ProAiStorage.getSelectedModel(context),
+                                                systemInstruction = "أنت مساعد ذاكرة جيب عربية. لخّص مذكرات اليوم في نقاط واضحة مع أبرز المهام والأفكار.",
+                                                userPrompt = joined.take(5000),
+                                                temperature = 0.2,
+                                                maxOutputTokens = 700
+                                            )
+                                        }
+                                        pocketSummary = if (res.ok && res.replyText.isNotBlank()) res.replyText
+                                        else "ملخص محلي (${todays.size} مذكرات):\n" + todays.joinToString("\n") { "• ${it.title} (${it.category}) — ${it.durationSec}ث" }
+                                        pocketBusy = false
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = NasaqGold, contentColor = Color(0xFF041311)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text("🧠 ذاكرة الجيب (ملخص اليوم)", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            }
+                        }
+                        if (pocketSummary.isNotBlank()) {
+                            Text(
+                                pocketSummary,
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 11.5.sp,
+                                lineHeight = 17.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF091221), RoundedCornerShape(10.dp))
+                                    .padding(9.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "أرشيف المذكرات المحلية (${memos.size})",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = NasaqGold
+                        )
+                        if (selectedCategoryFilter != "الكل") {
+                            TextButton(onClick = { selectedCategoryFilter = "الكل" }) {
+                                Text("عرض الكل", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        leadingIcon = { Icon(Icons.Default.Search, null, tint = NasaqTeal) },
+                        label = { Text("ابحث داخل العناوين أو نصوص المذكرات...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            if (filteredMemos.isEmpty()) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = NasaqSurface),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (memos.isEmpty()) "لا توجد مذكرات محفوظة بعد. اضغط زر الميكروفون بالأعلى لتسجيل أول مذكرة صوتية."
+                            else "لا توجد مذكرات تطابق البحث الحالي.",
+                            color = NasaqMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            } else {
+                items(filteredMemos, key = { it.id }) { memo ->
+                    val hasAudio = memo.audioPath.isNotBlank() && File(memo.audioPath).exists()
+                    val isPlaying = playingMemoId == memo.id
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = NasaqSurface),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    memo.title,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    memo.category,
+                                    color = NasaqTeal,
+                                    fontSize = 10.sp,
+                                    modifier = Modifier
+                                        .background(NasaqTeal.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                            Text(
+                                "${dateFmt.format(Date(memo.createdAtMs))}" +
+                                    (if (hasAudio) " • ملف صوتي محلي" else "") +
+                                    (if (memo.durationSec > 0) " • ${memo.durationSec} ث" else ""),
+                                color = NasaqMuted,
+                                fontSize = 10.sp
+                            )
+                            if (memo.body.isNotBlank()) {
+                                Text(
+                                    memo.body,
+                                    color = Color(0xFFE2E8F0),
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (hasAudio) {
+                                    TextButton(onClick = { playAudioFile(memo.id, memo.audioPath) }) {
+                                        Icon(
+                                            if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                            contentDescription = if (isPlaying) "إيقاف" else "تشغيل",
+                                            tint = Color(0xFF34D399),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(3.dp))
+                                        Text(if (isPlaying) "إيقاف" else "تشغيل", color = Color(0xFF34D399), fontSize = 11.sp)
+                                    }
+                                }
+                                IconButton(onClick = {
+                                    editingMemoId = memo.id
+                                    draftTitle = memo.title
+                                    draftCategory = memo.category
+                                    draftBody = memo.body
+                                    draftAudioPath = memo.audioPath
+                                    langCode = memo.languageCode
+                                    statusMsg = "تم تحميل المذكرة للتعديل بالأعلى"
+                                    isErrorMsg = false
+                                }) {
+                                    Icon(Icons.Default.Edit, "تعديل", tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp))
+                                }
+                                if (memo.body.isNotBlank()) {
+                                    TextButton(
+                                        onClick = { exportMemoAsSrt(memo) },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Text(".srt", color = Color(0xFFA78BFA), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            draftBody = formatHeuristicSpeakers(memo.body)
+                                            draftTitle = memo.title
+                                            draftCategory = memo.category
+                                            editingMemoId = memo.id
+                                            statusMsg = "تم تقسيم النص تلقائياً حسب الوقفات (متحدث 1 / متحدث 2) — راجعه بالأعلى"
+                                            isErrorMsg = false
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("متحدثين", color = Color(0xFF38BDF8), fontSize = 10.5.sp)
+                                    }
+                                    IconButton(onClick = { copyToClipboard(memo.title, memo.body) }) {
+                                        Icon(Icons.Default.ContentCopy, "نسخ", tint = NasaqTeal, modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(onClick = { shareText(memo.title, "${memo.title}\n\n${memo.body}") }) {
+                                        Icon(Icons.Default.Share, "مشاركة", tint = NasaqGold, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                IconButton(onClick = {
+                                    if (playingMemoId == memo.id) stopPlayback()
+                                    if (memo.audioPath.isNotBlank()) runCatching { File(memo.audioPath).delete() }
+                                    val updated = memos.filterNot { it.id == memo.id }
+                                    memos = updated
+                                    LocalVoiceMemoStore.save(context, updated)
+                                    statusMsg = "تم حذف المذكرة نهائياً من الهاتف."
+                                    isErrorMsg = false
+                                }) {
+                                    Icon(Icons.Default.DeleteOutline, "حذف", tint = Color(0xFFF87171), modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(22.dp)) }
+        }
+    }
+}
+

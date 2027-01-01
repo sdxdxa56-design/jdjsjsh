@@ -1,0 +1,286 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/cloud/CloudSyncManager.kt
+// Chunk: 2/2 | Lines: 530-812 (of 812)
+
+            st.optString("selectedModel").takeIf { it.isNotBlank() }?.let { ProAiStorage.saveSelectedModel(context, it) }
+            if (st.has("includeScreenshot")) ProAiStorage.setIncludeScreenshot(context, st.optBoolean("includeScreenshot", true))
+            if (st.has("autoCaptureSecrets")) ProSecretsVault.setAutoCaptureEnabled(context, st.optBoolean("autoCaptureSecrets", true))
+            st.optString("defaultIdentityId").takeIf { it.isNotBlank() }?.let { ProBrowserManager.setDefaultIdentityId(context, it) }
+        }
+
+        val tasksArr = payload.optJSONArray("tasks")
+        if (tasksArr != null) {
+            val restoredTasks = mutableListOf<DailyTaskItem>()
+            for (i in 0 until tasksArr.length()) {
+                val o = tasksArr.optJSONObject(i) ?: continue
+                restoredTasks.add(
+                    DailyTaskItem(
+                        id = o.optString("id"),
+                        title = o.optString("title"),
+                        notes = o.optString("notes"),
+                        triggerAtMillis = o.optLong("triggerAtMillis"),
+                        enabled = o.optBoolean("enabled", true)
+                    )
+                )
+            }
+            if (restoredTasks.isNotEmpty()) {
+                NasaqStorage.saveTasks(context, restoredTasks)
+                restoredParts.add("المهام (${restoredTasks.size})")
+            }
+        }
+
+        val repliesArr = payload.optJSONArray("quickReplies")
+        if (repliesArr != null && repliesArr.length() > 0) {
+            val list = (0 until repliesArr.length()).mapNotNull { repliesArr.optString(it).takeIf(String::isNotBlank) }
+            if (list.isNotEmpty()) NasaqStorage.saveQuickReplies(context, list)
+        }
+
+        val linkedArr = payload.optJSONArray("linkedGoogleAccounts")
+        if (linkedArr != null && linkedArr.length() > 0) {
+            val restoredAccs = (0 until linkedArr.length()).mapNotNull { i ->
+                val o = linkedArr.optJSONObject(i) ?: return@mapNotNull null
+                val email = o.optString("email", "").trim()
+                if (email.isBlank()) return@mapNotNull null
+                LinkedGoogleAccountItem(
+                    email = email,
+                    label = o.optString("label", "").trim(),
+                    isDefault = o.optBoolean("isDefault", false),
+                    addedAt = o.optLong("addedAt", System.currentTimeMillis())
+                )
+            }
+            if (restoredAccs.isNotEmpty()) {
+                saveLinkedGoogleAccounts(context, restoredAccs)
+                restoredParts.add("الحسابات (${restoredAccs.size})")
+            }
+        }
+
+        val voiceArr = payload.optJSONArray("voiceMemosMeta")
+        if (voiceArr != null && voiceArr.length() > 0) {
+            runCatching {
+                val f = File(context.filesDir, "voice_memos_local_v1.json")
+                f.writeText(voiceArr.toString(), Charsets.UTF_8)
+                restoredParts.add("المذكرات (${voiceArr.length()})")
+            }
+        }
+
+        // Restore API keys & Secrets Vault (if included in backup)
+        val keysArr = payload.optJSONArray("apiKeySlots")
+        if (keysArr != null && keysArr.length() > 0) {
+            val restoredSlots = (0 until keysArr.length()).mapNotNull { i ->
+                val o = keysArr.optJSONObject(i) ?: return@mapNotNull null
+                val apiKey = o.optString("apiKey", "").trim()
+                if (apiKey.isBlank()) return@mapNotNull null
+                GeminiApiKeySlot(
+                    id = o.optString("id", java.util.UUID.randomUUID().toString()),
+                    label = o.optString("label", "مفتاح ${i + 1}"),
+                    apiKey = apiKey,
+                    provider = o.optString("provider", GeminiApiKeySlot.detectProviderFromKey(apiKey)),
+                    baseUrl = o.optString("baseUrl", ""),
+                    customModel = o.optString("customModel", "")
+                )
+            }
+            if (restoredSlots.isNotEmpty()) {
+                val activeKeyId = payload.optString("activeApiKeyId", "").takeIf { it.isNotBlank() }
+                ProSecretsVault.saveGeminiKeys(context, restoredSlots, activeKeyId)
+                restoredParts.add("مفاتيح AI (${restoredSlots.size})")
+            }
+        }
+
+        val secretsArr = payload.optJSONArray("secretsVault")
+        if (secretsArr != null && secretsArr.length() > 0) {
+            val restoredSecrets = (0 until secretsArr.length()).mapNotNull { i ->
+                val o = secretsArr.optJSONObject(i) ?: return@mapNotNull null
+                SecretEntry(
+                    id = o.optString("id", java.util.UUID.randomUUID().toString()),
+                    title = o.optString("title", "حساب محفوظ"),
+                    category = o.optString("category", SecretEntry.CATEGORY_ACCOUNT),
+                    siteOrPackage = o.optString("siteOrPackage", ""),
+                    url = o.optString("url", ""),
+                    email = o.optString("email", ""),
+                    username = o.optString("username", ""),
+                    password = o.optString("password", ""),
+                    apiTokenOrKey = o.optString("apiTokenOrKey", ""),
+                    notes = o.optString("notes", ""),
+                    autoCaptured = o.optBoolean("autoCaptured", false),
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                    updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                )
+            }
+            if (restoredSecrets.isNotEmpty()) {
+                ProSecretsVault.saveSecrets(context, restoredSecrets)
+                restoredParts.add("الخزنة (${restoredSecrets.size})")
+            }
+        }
+
+        val tabsArr = payload.optJSONArray("browserTabs")
+        if (tabsArr != null && tabsArr.length() > 0) {
+            ProBrowserManager.ensureInitialized(context)
+            val urls = (0 until tabsArr.length()).mapNotNull { i ->
+                val o = tabsArr.optJSONObject(i) ?: return@mapNotNull null
+                o.optString("url").takeIf { it.startsWith("http") }
+            }
+            if (urls.isNotEmpty()) {
+                ProBrowserManager.restoreTabsFromBackup(context, urls)
+                restoredParts.add("التبويبات (${urls.size})")
+            }
+        }
+        ProBrowserManager.reloadFromSharedSession(context)
+        return if (restoredParts.isEmpty()) "تمت الاستعادة بنجاح." else "تمت استعادة: ${restoredParts.joinToString(" • ")} ✓"
+    }
+
+    suspend fun backupToGoogleDrive(
+        context: Context,
+        includeSecrets: Boolean = isIncludeSecretsEnabled(context),
+        passphrase: String = ""
+    ): CloudSyncStatus = withContext(Dispatchers.IO) {
+        val account = currentGoogleAccount(context)?.account
+            ?: return@withContext CloudSyncStatus(false, "اربط حساب Google أولاً لحفظ النسخة داخل مساحة Drive الخاصة بك.")
+        try {
+            val token = GoogleAuthUtil.getToken(context, account, "oauth2:$DRIVE_APPDATA_SCOPE")
+            val rawPayload = buildUserBackupPayload(context, includeSecrets).toString()
+            val cleanPass = passphrase.trim()
+            val finalObj = if (cleanPass.isNotEmpty()) {
+                wrapWithPassphrase(rawPayload, cleanPass)
+            } else {
+                JSONObject(rawPayload)
+            }
+            val jsonBytes = finalObj.toString().toByteArray(Charsets.UTF_8)
+            val existingId = findBackupFileId(token)
+            val encTag = if (cleanPass.isNotEmpty()) " (مشفّرة AES-256-GCM)" else ""
+            val secTag = if (includeSecrets) " — تشمل المفاتيح والخزنة" else " — بدون مفاتيح"
+
+            if (existingId != null) {
+                val conn = (URL("https://www.googleapis.com/upload/drive/v3/files/$existingId?uploadType=media").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "PATCH"
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    doOutput = true
+                }
+                conn.outputStream.use { it.write(jsonBytes) }
+                val code = conn.responseCode
+                val resp = readText(conn)
+                conn.disconnect()
+                if (code !in 200..299) {
+                    return@withContext CloudSyncStatus(false, "فشل تحديث النسخة ($code): ${resp.take(120)}")
+                }
+            } else {
+                val boundary = "----NasaqDriveSync${System.currentTimeMillis()}"
+                val meta = JSONObject().apply {
+                    put("name", BACKUP_FILE_NAME)
+                    put("parents", JSONArray().put("appDataFolder"))
+                }.toString()
+                val body = buildString {
+                    append("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n")
+                    append(meta)
+                    append("\r\n--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n")
+                    append(String(jsonBytes, Charsets.UTF_8))
+                    append("\r\n--$boundary--\r\n")
+                }.toByteArray(Charsets.UTF_8)
+                val c = (URL("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
+                    doOutput = true
+                }
+                c.outputStream.use { it.write(body) }
+                val code = c.responseCode
+                val resp = readText(c)
+                c.disconnect()
+                if (code !in 200..299) {
+                    return@withContext CloudSyncStatus(false, "فشل حفظ النسخة على Google Drive ($code): ${resp.take(120)}")
+                }
+            }
+
+            prefs(context).edit()
+                .putLong(KEY_LAST_SYNC, System.currentTimeMillis())
+                .putString(KEY_LAST_GOOGLE_EMAIL, account.name)
+                .apply()
+            TempDiagnosticsInspector.log("CLOUD_SYNC", "Drive backup ok (${jsonBytes.size}B, secrets=$includeSecrets, enc=${cleanPass.isNotEmpty()})")
+            CloudSyncStatus(true, "تم حفظ نسختك الخاصة في Google Drive$encTag$secTag ✓")
+        } catch (rec: UserRecoverableAuthException) {
+            CloudSyncStatus(false, "يتطلب موافقتك للوصول لمجلد التطبيق الخاص في Google Drive.", rec.intent)
+        } catch (err: Exception) {
+            TempDiagnosticsInspector.logError("CLOUD_SYNC", "Drive backup failed", err)
+            CloudSyncStatus(false, "تعذر الحفظ على Google Drive: ${err.localizedMessage ?: "خطأ غير معروف"}")
+        }
+    }
+
+    suspend fun restoreFromGoogleDrive(
+        context: Context,
+        passphrase: String = ""
+    ): CloudSyncStatus = withContext(Dispatchers.IO) {
+        val account = currentGoogleAccount(context)?.account
+            ?: return@withContext CloudSyncStatus(false, "اربط حساب Google أولاً لاستعادة بياناتك.")
+        try {
+            val token = GoogleAuthUtil.getToken(context, account, "oauth2:$DRIVE_APPDATA_SCOPE")
+            val fileId = findBackupFileId(token)
+                ?: return@withContext CloudSyncStatus(false, "لا توجد نسخة احتياطية محفوظة في Google Drive لهذا الحساب بعد.")
+            val conn = (URL("https://www.googleapis.com/drive/v3/files/$fileId?alt=media").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                setRequestProperty("Authorization", "Bearer $token")
+            }
+            val code = conn.responseCode
+            val text = readText(conn)
+            conn.disconnect()
+            if (code !in 200..299) {
+                return@withContext CloudSyncStatus(false, "تعذر تنزيل النسخة ($code): ${text.take(120)}")
+            }
+            val rawObj = JSONObject(text)
+            val payload = if (rawObj.optBoolean("encrypted", false)) {
+                val cleanPass = passphrase.trim()
+                if (cleanPass.isEmpty()) {
+                    return@withContext CloudSyncStatus(
+                        ok = false,
+                        message = "هذه النسخة مشفّرة بكلمة مرور — أدخل كلمة المرور في خانة التشفير ثم اضغط «استعادة».",
+                        needsPassphrase = true
+                    )
+                }
+                unwrapWithPassphrase(rawObj, cleanPass)
+                    ?: return@withContext CloudSyncStatus(
+                        ok = false,
+                        message = "كلمة مرور فك التشفير غير صحيحة — حاول مرة أخرى.",
+                        needsPassphrase = true
+                    )
+            } else {
+                rawObj
+            }
+            val summary = withContext(Dispatchers.Main) {
+                applyUserBackupPayload(context, payload)
+            }
+            prefs(context).edit().putLong(KEY_LAST_SYNC, System.currentTimeMillis()).apply()
+            account.name?.let { markAutoRestoredFor(context, it) }
+            TempDiagnosticsInspector.log("CLOUD_SYNC", "Drive restore ok: $summary")
+            CloudSyncStatus(true, summary)
+        } catch (rec: UserRecoverableAuthException) {
+            CloudSyncStatus(false, "يتطلب موافقتك للوصول لمجلد التطبيق الخاص في Google Drive.", rec.intent)
+        } catch (err: Exception) {
+            TempDiagnosticsInspector.logError("CLOUD_SYNC", "Drive restore failed", err)
+            CloudSyncStatus(false, "تعذرت الاستعادة من Google Drive: ${err.localizedMessage ?: "خطأ غير معروف"}")
+        }
+    }
+
+    private fun findBackupFileId(token: String): String? {
+        val q = URLEncoder.encode("name='$BACKUP_FILE_NAME' and trashed=false", "UTF-8")
+        val conn = (URL("https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=$q&fields=files(id,name,modifiedTime)&pageSize=1").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 15_000
+            setRequestProperty("Authorization", "Bearer $token")
+        }
+        val code = conn.responseCode
+        val body = readText(conn)
+        conn.disconnect()
+        if (code !in 200..299) return null
+        val files = runCatching { JSONObject(body).optJSONArray("files") }.getOrNull() ?: return null
+        return if (files.length() > 0) files.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() } else null
+    }
+
+    private fun readText(conn: HttpURLConnection): String {
+        val stream = runCatching {
+            if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+        }.getOrNull() ?: return ""
+        return stream.bufferedReader().use(BufferedReader::readText)
+    }
+}
+

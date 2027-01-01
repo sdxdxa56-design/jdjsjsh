@@ -1,0 +1,461 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/ui/screens/ProAiAssistantScreen.kt
+// Chunk: 1/4 | Lines: 1-458 (of 1420)
+
+package app.nasaqdeck.android.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.nasaqdeck.android.pro.AccessibilityScreenAgent
+import app.nasaqdeck.android.pro.FloatingAiAssistantService
+import app.nasaqdeck.android.pro.GeminiApiKeySlot
+import app.nasaqdeck.android.pro.ProAiProviderRouter
+import app.nasaqdeck.android.pro.ProAiSession
+import app.nasaqdeck.android.pro.ProAiStorage
+import app.nasaqdeck.android.pro.ProAiTraceRecorder
+import app.nasaqdeck.android.pro.ProGeminiClient
+import app.nasaqdeck.android.pro.ProHumanityInspector
+import app.nasaqdeck.android.pro.ProSecretsVault
+import app.nasaqdeck.android.pro.ProUnifiedDiagnostics
+import app.nasaqdeck.android.pro.SecretEntry
+import app.nasaqdeck.android.pro.TraceStats
+import app.nasaqdeck.android.pro.browser.ProBrowserManager
+import app.nasaqdeck.android.pro.browser.ProBrowserTraceRecorder
+import app.nasaqdeck.android.service.LockHelper
+import app.nasaqdeck.android.ui.theme.*
+import kotlinx.coroutines.launch
+
+@Composable
+fun ProAiAssistantScreen(onOpenAiBrowser: () -> Unit = {}) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+
+    var activeSubTab by remember { mutableIntStateOf(0) } // 0 = Assistant & Keys, 1 = Secrets Vault
+
+    // Assistant & API Keys state
+    var keySlots by remember { mutableStateOf(ProSecretsVault.loadGeminiKeys(context)) }
+    var activeKeySlot by remember { mutableStateOf(ProSecretsVault.getActiveGeminiKeySlot(context)) }
+    var newKeyInput by remember { mutableStateOf("") }
+    var newKeyLabel by remember { mutableStateOf("") }
+    var newKeyProvider by remember { mutableStateOf(GeminiApiKeySlot.PROVIDER_GEMINI) }
+    var newKeyBaseUrl by remember { mutableStateOf("") }
+    var newKeyCustomModel by remember { mutableStateOf("") }
+    var showNewKey by remember { mutableStateOf(false) }
+
+    var selectedModel by remember { mutableStateOf(ProAiStorage.getSelectedModel(context)) }
+    var includeScreenshot by remember { mutableStateOf(ProAiStorage.isIncludeScreenshot(context)) }
+
+    var testingKey by remember { mutableStateOf(false) }
+    var probingAll by remember { mutableStateOf(false) }
+    var statusNotice by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    var overlayGranted by remember {
+        mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context))
+    }
+    var accessibilityActive by remember {
+        mutableStateOf(AccessibilityScreenAgent.isServiceConnected())
+    }
+    var floatingRunning by remember {
+        mutableStateOf(FloatingAiAssistantService.isRunning)
+    }
+
+    var sessions by remember { mutableStateOf<List<ProAiSession>>(ProAiStorage.loadSessions(context)) }
+    var activeSessionId by remember {
+        mutableStateOf(ProAiStorage.getOrCreateActiveSession(context).id)
+    }
+
+    // AI Movement & Execution Trace Inspector state
+    var traceStats by remember { mutableStateOf(ProAiTraceRecorder.getStats(context)) }
+    var humanityMetrics by remember { mutableStateOf(ProHumanityInspector.analyze(context)) }
+    var showTracePreview by remember { mutableStateOf(false) }
+
+    // Secrets Vault state
+    var autoCaptureSecrets by remember { mutableStateOf(ProSecretsVault.isAutoCaptureEnabled(context)) }
+    var secrets by remember { mutableStateOf(ProSecretsVault.loadSecrets(context)) }
+    var secretSearch by remember { mutableStateOf("") }
+    var selectedCategoryFilter by remember { mutableStateOf("all") }
+    var showSecretEditor by remember { mutableStateOf(false) }
+    var editingSecretId by remember { mutableStateOf<String?>(null) }
+    var sTitle by remember { mutableStateOf("") }
+    var sCategory by remember { mutableStateOf(SecretEntry.CATEGORY_ACCOUNT) }
+    var sSite by remember { mutableStateOf("") }
+    var sUrl by remember { mutableStateOf("") }
+    var sEmail by remember { mutableStateOf("") }
+    var sUsername by remember { mutableStateOf("") }
+    var sPassword by remember { mutableStateOf("") }
+    var sToken by remember { mutableStateOf("") }
+    var sNotes by remember { mutableStateOf("") }
+    var revealedSecretIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    fun refreshStates() {
+        overlayGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+        accessibilityActive = AccessibilityScreenAgent.isServiceConnected()
+        floatingRunning = FloatingAiAssistantService.isRunning
+        keySlots = ProSecretsVault.loadGeminiKeys(context)
+        activeKeySlot = ProSecretsVault.getActiveGeminiKeySlot(context)
+        sessions = ProAiStorage.loadSessions(context)
+        activeSessionId = ProAiStorage.getOrCreateActiveSession(context).id
+        selectedModel = ProAiStorage.getSelectedModel(context)
+        autoCaptureSecrets = ProSecretsVault.isAutoCaptureEnabled(context)
+        secrets = ProSecretsVault.loadSecrets(context)
+        traceStats = ProAiTraceRecorder.getStats(context)
+        humanityMetrics = ProHumanityInspector.analyze(context)
+    }
+
+    fun copyToClipboard(label: String, text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        statusNotice = true to "تم نسخ ($label) إلى الحافظة ✓"
+    }
+
+    fun openSecretForm(entry: SecretEntry? = null) {
+        if (entry == null) {
+            editingSecretId = null
+            sTitle = ""
+            sCategory = SecretEntry.CATEGORY_ACCOUNT
+            sSite = ""
+            sUrl = ""
+            sEmail = ""
+            sUsername = ""
+            sPassword = ""
+            sToken = ""
+            sNotes = ""
+        } else {
+            editingSecretId = entry.id
+            sTitle = entry.title
+            sCategory = entry.category
+            sSite = entry.siteOrPackage
+            sUrl = entry.url
+            sEmail = entry.email
+            sUsername = entry.username
+            sPassword = entry.password
+            sToken = entry.apiTokenOrKey
+            sNotes = entry.notes
+        }
+        showSecretEditor = true
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshStates()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun startFloatingOrb(expandImmediately: Boolean = false) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${context.packageName}")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            return
+        }
+        val svc = Intent(context, FloatingAiAssistantService::class.java)
+            .putExtra(FloatingAiAssistantService.EXTRA_START_EXPANDED, expandImmediately)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(svc)
+        } else {
+            context.startService(svc)
+        }
+        floatingRunning = true
+        statusNotice = true to if (accessibilityActive) {
+            "تم تشغيل الدائرة العائمة ✦ تعمل الآن فوق جميع المواقع والمتصفحات والتطبيقات."
+        } else {
+            "تم تشغيل الدائرة العائمة، فعّل «إمكانية الوصول» لتقرأ جميع المواقع وتتحرك وتملأ الحقول تلقائياً."
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Clean Top Sub-Tab Switcher inside Pro
+        TabRow(
+            selectedTabIndex = activeSubTab,
+            containerColor = NasaqSurface,
+            contentColor = NasaqTeal
+        ) {
+            Tab(
+                selected = activeSubTab == 0,
+                onClick = { activeSubTab = 0 },
+                text = { Text("المساعد العائم والمفاتيح", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                icon = { Icon(Icons.Default.AutoAwesome, null, Modifier.size(16.dp)) }
+            )
+            Tab(
+                selected = activeSubTab == 1,
+                onClick = {
+                    activeSubTab = 1
+                    refreshStates()
+                },
+                text = { Text("خزنة الأسرار (${secrets.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                icon = { Icon(Icons.Default.Lock, null, Modifier.size(16.dp)) }
+            )
+        }
+
+        if (activeSubTab == 0) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    Spacer(Modifier.height(4.dp))
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF0E2936)),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.AutoAwesome, null, tint = NasaqGold)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "المساعد الذكي العائم — نَسَق دِك Pro",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    color = Color.White
+                                )
+                            }
+                            Text(
+                                "يعمل فوق جميع المواقع والمتصفحات والتطبيقات بدون تقييد بموقع معين: يقرأ الشاشة وينفّذ خطواتك مباشرة بدون زر إذن أو تأكيد عبر كل الصفحات والمواقع، ويسحب بياناته من خزنة الأسرار، ويخاطب AI Studio وأي نموذج ذكاء آخر.",
+                                fontSize = 12.sp,
+                                color = Color(0xFFCBD5E1),
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+                }
+
+                // Built-in Autonomous Multi-Tab AI Browser (runs in background!)
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF0D233D)),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Language, null, tint = Color(0xFF38BDF8))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "المتصفح الذكي المتكامل (يعمل حتى عند إغلاق التطبيق)",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = Color.White
+                                )
+                            }
+                            Text(
+                                "متصفح متعدد التبويبات مثل Chrome يتحكم فيه Gemini مباشرة (AI Studio، GitHub، Render وأي موقع) مع ربط الأسرار والهوية الافتراضية وإشعار فوري فور الانتهاء أو عند طلب تحقق بشري، ومراقب أداء قابل للنسخ.",
+                                fontSize = 11.5.sp,
+                                color = Color(0xFFCBD5E1),
+                                lineHeight = 17.sp
+                            )
+                            Button(
+                                onClick = onOpenAiBrowser,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
+                            ) {
+                                Icon(Icons.Default.OpenInBrowser, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("فتح المتصفح الذكي المتكامل", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                // Universal Floating Launcher (NO site restriction)
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = NasaqSurface),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("تشغيل الدائرة العائمة الشاملة", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(
+                                    if (floatingRunning) "نشطة الآن ✦" else "متوقفة",
+                                    color = if (floatingRunning) Color(0xFF34D399) else NasaqMuted,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { startFloatingOrb(expandImmediately = false) },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = NasaqTeal)
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (floatingRunning) "إعادة إظهار الدائرة" else "تشغيل الدائرة العائمة", fontWeight = FontWeight.Bold)
+                                }
+
+                                if (floatingRunning) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            context.stopService(Intent(context, FloatingAiAssistantService::class.java))
+                                            floatingRunning = false
+                                            statusNotice = true to "تم إيقاف الدائرة العائمة."
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.Stop, null, Modifier.size(16.dp), tint = Color(0xFFF87171))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("إيقاف", color = Color(0xFFF87171))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Permissions Checklist
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = NasaqSurface),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("صلاحيات العمل الشامل فوق المواقع والتطبيقات", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(
+                                        if (overlayGranted) Icons.Default.CheckCircle else Icons.Default.Layers,
+                                        null,
+                                        tint = if (overlayGranted) Color(0xFF34D399) else NasaqGold,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text("1. الظهور فوق التطبيقات", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            if (overlayGranted) "مفعّلة ✓" else "مطلوبة لإظهار الدائرة فوق كل التطبيقات",
+                                            fontSize = 11.sp,
+                                            color = NasaqMuted
+                                        )
+                                    }
+                                }
+                                if (!overlayGranted) {
+                                    Button(
+                                        onClick = {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                                context.startActivity(
+                                                    Intent(
+                                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                        Uri.parse("package:${context.packageName}")
+                                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                )
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) { Text("تفعيل", fontSize = 12.sp) }
+                                }
+                            }
+
+                            HorizontalDivider(color = Color(0xFF1E293B))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(
+                                        if (accessibilityActive) Icons.Default.CheckCircle else Icons.Default.AccessibilityNew,
+                                        null,
+                                        tint = if (accessibilityActive) Color(0xFF34D399) else Color(0xFFFBBF24),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text("2. خدمة إمكانية الوصول (Accessibility)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            if (accessibilityActive) "مفعّلة ✓ (قراءة الصفحات + الضغط والتمرير + التقاط الأسرار)" else "مطلوبة لقراءة المواقع والتحكم بها وحفظ الأسرار",
+                                            fontSize = 11.sp,
+                                            color = if (accessibilityActive) Color(0xFF34D399) else Color(0xFFFBBF24)
+                                        )
+                                    }
+                                }
+                                if (!accessibilityActive) {
+                                    Button(
+                                        onClick = { LockHelper.openAccessibilitySettings(context) },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) { Text("تفعيل", fontSize = 12.sp) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Multi-Provider & Multi-Key AI Pool Card
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = NasaqSurface),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Key, null, tint = NasaqTeal)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "مفاتيح الذكاء الاصطناعي ومراقب الحصص لكل نموذج",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp
+                                )
+                            }
+
+                            Text(
+                                "يدعم Gemini و ChatGPT (OpenAI) و DeepSeek و Groq و OpenRouter وأي API متوافق، ويعرض حالة حصة كل نموذج على حدة مع التبديل التلقائي السريع.",
+                                fontSize = 11.sp,
+                                color = NasaqMuted,
+                                lineHeight = 15.sp
+                            )
+
+                            if (keySlots.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    keySlots.forEach { slot ->
+                                        val isAct = slot.id == activeKeySlot?.id
+                                        val pName = GeminiApiKeySlot.providerDisplayName(slot.provider)
+                                        Card(
+                                            colors = CardDefaults.cardColors(
+                                                containerColor = if (isAct) Color(0xFF102B30) else Color(0xFF0E1728)
+                                            ),

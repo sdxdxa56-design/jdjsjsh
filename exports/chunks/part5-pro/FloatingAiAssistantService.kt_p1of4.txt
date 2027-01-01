@@ -1,0 +1,640 @@
+// Source: android/app/src/main/java/app/nasaqdeck/android/pro/FloatingAiAssistantService.kt
+// Chunk: 1/4 | Lines: 1-637 (of 1867)
+
+package app.nasaqdeck.android.pro
+
+import android.app.Service
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.IBinder
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import app.nasaqdeck.android.NasaqApplication
+import app.nasaqdeck.android.diagnostics.TempDiagnosticsInspector
+import app.nasaqdeck.android.service.LockHelper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+
+class FloatingAiAssistantService : Service() {
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var windowManager: WindowManager? = null
+    private var rootFrame: FrameLayout? = null
+    private var windowParams: WindowManager.LayoutParams? = null
+
+    private var isExpanded = false
+    private var isCompactHeight = false
+    private var orbX = 28
+    private var orbY = 260
+    private var chatX = 20
+    private var chatY = 95
+
+    private var lastScreenCapture: ScreenCaptureResult? = null
+    private var currentSession: ProAiSession? = null
+    private var activeTaskJob: Job? = null
+    private var isChatting = false
+    private var isExecutingActions = false
+    private var showSessionPicker = false
+    private var showKeySwitcher = false
+
+    // Pending retry state when an API key runs out of quota mid-conversation
+    private var pendingRetryInstruction: String? = null
+    private var pendingRetryIsContinuation: Boolean = false
+    private var activeGoalText: String = ""
+    private var activeTraceRunId: String? = null
+
+    // Expanded panel views
+    private var statusBadgeView: TextView? = null
+    private var messagesContainer: LinearLayout? = null
+    private var messagesScroll: ScrollView? = null
+    private var sessionBarContainer: LinearLayout? = null
+    private var keySwitcherContainer: LinearLayout? = null
+    private var autoExecToggleView: TextView? = null
+    private var stopJobButton: TextView? = null
+    private var inputField: EditText? = null
+    private var sendButton: TextView? = null
+    private var sessionTitleButton: TextView? = null
+    private var sizeToggleBtn: TextView? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        startForegroundCompat()
+        isRunning = true
+        currentSession = ProAiStorage.getOrCreateActiveSession(applicationContext)
+        attachOverlayIfNeeded()
+        if (intent?.getBooleanExtra(EXTRA_START_EXPANDED, false) == true && !isExpanded) {
+            scanAndOpenChat()
+        }
+        return START_STICKY
+    }
+
+    private fun startForegroundCompat() {
+        val notification = NotificationCompat.Builder(this, NasaqApplication.CHANNEL_AI_ASSISTANT)
+            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setContentTitle("مساعد نَسَق دِك Pro جاهز")
+            .setContentText("اضغط على الدائرة العائمة فوق أي موقع للتحدث وقراءة الشاشة")
+            .setOngoing(true)
+            .build()
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else 0
+        ServiceCompat.startForeground(this, 4043, notification, fgsType)
+    }
+
+    private fun dp(value: Int): Int = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_DIP,
+        value.toFloat(),
+        resources.displayMetrics
+    ).toInt()
+
+    private fun attachOverlayIfNeeded() {
+        if (rootFrame != null) return
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            layoutType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = orbX
+            y = orbY
+        }
+
+        val container = FrameLayout(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        windowParams = params
+        rootFrame = container
+
+        runCatching {
+            windowManager?.addView(container, params)
+            renderCollapsedOrb()
+            TempDiagnosticsInspector.log("PRO_AI_OVERLAY", "Floating AI circle attached")
+        }.onFailure { err ->
+            TempDiagnosticsInspector.logError("PRO_AI_OVERLAY", "Failed attaching AI overlay", err)
+            stopSelf()
+        }
+    }
+
+    private fun enableOverlayInputFocus(enableFocus: Boolean) {
+        val frame = rootFrame ?: return
+        val params = windowParams ?: return
+        if (!isExpanded) return
+        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        val nextFlags = if (enableFocus) baseFlags else (baseFlags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        if (params.flags != nextFlags) {
+            params.flags = nextFlags
+            runCatching { windowManager?.updateViewLayout(frame, params) }
+        }
+    }
+
+    private fun renderCollapsedOrb() {
+        val frame = rootFrame ?: return
+        val params = windowParams ?: return
+        isExpanded = false
+        showSessionPicker = false
+        showKeySwitcher = false
+
+        frame.removeAllViews()
+        params.width = WindowManager.LayoutParams.WRAP_CONTENT
+        params.height = WindowManager.LayoutParams.WRAP_CONTENT
+        params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        params.x = orbX
+        params.y = orbY
+        runCatching { windowManager?.updateViewLayout(frame, params) }
+
+        val orbSize = dp(56)
+        val orbBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#F00A1424"))
+            setStroke(dp(2), Color.parseColor(if (isExecutingActions || isChatting) "#E8C988" else "#14B8A6"))
+        }
+
+        val orbView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = orbBg
+            elevation = dp(8).toFloat()
+            layoutParams = FrameLayout.LayoutParams(orbSize, orbSize)
+        }
+
+        val iconText = TextView(this).apply {
+            text = if (isExecutingActions) "⚡" else "✦ AI"
+            setTextColor(Color.parseColor(if (isExecutingActions) "#E8C988" else "#5EEAD4"))
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+        }
+        val subText = TextView(this).apply {
+            text = "PRO"
+            setTextColor(Color.parseColor("#E8C988"))
+            textSize = 9f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+        }
+        orbView.addView(iconText)
+        orbView.addView(subText)
+
+        var startX = 0
+        var startY = 0
+        var touchX = 0f
+        var touchY = 0f
+        var moved = false
+
+        orbView.setOnTouchListener { _, ev ->
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = params.x
+                    startY = params.y
+                    touchX = ev.rawX
+                    touchY = ev.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (ev.rawX - touchX).toInt()
+                    val dy = (ev.rawY - touchY).toInt()
+                    if (abs(dx) > 8 || abs(dy) > 8) moved = true
+                    params.x = (startX + dx).coerceAtLeast(0)
+                    params.y = (startY + dy).coerceAtLeast(40)
+                    orbX = params.x
+                    orbY = params.y
+                    runCatching { windowManager?.updateViewLayout(frame, params) }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        if (isExecutingActions) {
+                            renderExpandedChatWindow()
+                        } else {
+                            scanAndOpenChat()
+                        }
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        frame.addView(orbView)
+    }
+
+    private fun renderLiveExecutionPill(statusText: String) {
+        val frame = rootFrame ?: return
+        val params = windowParams ?: return
+        isExpanded = false
+
+        frame.removeAllViews()
+        val screenW = resources.displayMetrics.widthPixels
+        params.width = WindowManager.LayoutParams.WRAP_CONTENT
+        params.height = WindowManager.LayoutParams.WRAP_CONTENT
+        params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        params.x = (screenW * 0.08f).toInt()
+        params.y = dp(36)
+        runCatching { windowManager?.updateViewLayout(frame, params) }
+
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EC0B1322"))
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(1), Color.parseColor("#E8C988"))
+            }
+        }
+
+        val label = TextView(this).apply {
+            text = statusText
+            setTextColor(Color.parseColor("#E8C988"))
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(10) }
+            setOnClickListener {
+                renderExpandedChatWindow()
+            }
+        }
+
+        val stopPillBtn = TextView(this).apply {
+            text = "⏹ إيقاف"
+            setTextColor(Color.WHITE)
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#DC2626"))
+                cornerRadius = dp(10).toFloat()
+            }
+            setOnClickListener {
+                stopExecutionNow("تم إيقاف التنفيذ يدوياً.")
+            }
+        }
+
+        pill.addView(label)
+        pill.addView(stopPillBtn)
+        frame.addView(pill)
+    }
+
+    private fun scanAndOpenChat() {
+        serviceScope.launch {
+            val frame = rootFrame
+            withContext(Dispatchers.Main) {
+                frame?.visibility = View.GONE
+            }
+            delay(230L)
+            val capture = AccessibilityScreenAgent.captureScreen(
+                context = applicationContext,
+                includeScreenshot = ProAiStorage.isIncludeScreenshot(applicationContext)
+            )
+            lastScreenCapture = capture
+            currentSession = ProAiStorage.getOrCreateActiveSession(applicationContext)
+            withContext(Dispatchers.Main) {
+                frame?.visibility = View.VISIBLE
+                renderExpandedChatWindow()
+            }
+        }
+    }
+
+    private fun rescanScreenWhileOpen() {
+        if (isExecutingActions || isChatting) return
+        serviceScope.launch {
+            statusBadgeView?.text = "👁 جاري قراءة الصفحة الحالية..."
+            val frame = rootFrame
+            withContext(Dispatchers.Main) {
+                frame?.visibility = View.GONE
+            }
+            delay(240L)
+            val capture = AccessibilityScreenAgent.captureScreen(
+                context = applicationContext,
+                includeScreenshot = ProAiStorage.isIncludeScreenshot(applicationContext)
+            )
+            lastScreenCapture = capture
+            withContext(Dispatchers.Main) {
+                frame?.visibility = View.VISIBLE
+                refreshChatStatusAndHeader()
+            }
+        }
+    }
+
+    private fun attachDragBehavior(handleView: View, frame: FrameLayout, params: WindowManager.LayoutParams) {
+        var dragStartX = 0
+        var dragStartY = 0
+        var dragTouchX = 0f
+        var dragTouchY = 0f
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+
+        handleView.setOnTouchListener { _, ev ->
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    dragStartX = params.x
+                    dragStartY = params.y
+                    dragTouchX = ev.rawX
+                    dragTouchY = ev.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val maxW = (screenW - params.width).coerceAtLeast(0)
+                    val maxH = (screenH - params.height).coerceAtLeast(40)
+                    params.x = (dragStartX + (ev.rawX - dragTouchX).toInt()).coerceIn(0, maxW)
+                    params.y = (dragStartY + (ev.rawY - dragTouchY).toInt()).coerceIn(24, maxH)
+                    chatX = params.x
+                    chatY = params.y
+                    runCatching { windowManager?.updateViewLayout(frame, params) }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun renderExpandedChatWindow() {
+        val frame = rootFrame ?: return
+        val params = windowParams ?: return
+        isExpanded = true
+
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        val targetW = minOf((screenW * 0.94f).toInt(), dp(370))
+        val targetH = if (isCompactHeight) {
+            minOf((screenH * 0.36f).toInt(), dp(305))
+        } else {
+            minOf((screenH * 0.56f).toInt(), dp(485))
+        }
+
+        frame.removeAllViews()
+        params.width = targetW
+        params.height = targetH
+        // Start non-focusable so user can scroll/click websites underneath freely; typing focuses on demand
+        params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        params.x = chatX.coerceIn(0, (screenW - targetW).coerceAtLeast(0))
+        params.y = chatY.coerceIn(24, (screenH - targetH).coerceAtLeast(24))
+        runCatching { windowManager?.updateViewLayout(frame, params) }
+
+        val cardBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#F50B1220"))
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(1), Color.parseColor("#14B8A6"))
+        }
+
+        val rootCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setOnTouchListener { _, ev ->
+                if (ev.action == MotionEvent.ACTION_OUTSIDE) {
+                    inputField?.clearFocus()
+                    enableOverlayInputFocus(false)
+                }
+                false
+            }
+        }
+
+        // 1. Draggable Top Header
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setBackgroundColor(Color.parseColor("#FF111C31"))
+        }
+        attachDragBehavior(header, frame, params)
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val sesBtn = TextView(this).apply {
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#F1F5F9"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setOnClickListener {
+                showSessionPicker = !showSessionPicker
+                if (showSessionPicker) showKeySwitcher = false
+                refreshSessionPickerBar()
+                refreshKeySwitcherBar()
+            }
+        }
+        sessionTitleButton = sesBtn
+
+        val statusTv = TextView(this).apply {
+            textSize = 10f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setOnClickListener {
+                if (lastScreenCapture?.accessibilityConnected != true) {
+                    LockHelper.openAccessibilitySettings(applicationContext)
+                } else {
+                    rescanScreenWhileOpen()
+                }
+            }
+        }
+        statusBadgeView = statusTv
+        titleCol.addView(sesBtn)
+        titleCol.addView(statusTv)
+
+        val traceBtn = makeHeaderActionButton("📊", "#A78BFA") {
+            copyTextToClipboard(
+                ProAiTraceRecorder.formatReport(applicationContext),
+                "✓ تم نسخ تقرير تحركات النموذج"
+            )
+        }
+        val copyAllBtn = makeHeaderActionButton("📋", "#38BDF8") { copyEntireSessionToClipboard() }
+        val keyBtn = makeHeaderActionButton("🔑", "#E8C988") {
+            showKeySwitcher = !showKeySwitcher
+            if (showKeySwitcher) showSessionPicker = false
+            refreshKeySwitcherBar()
+            refreshSessionPickerBar()
+        }
+        val scanBtn = makeHeaderActionButton("👁", "#14B8A6") { rescanScreenWhileOpen() }
+        val szBtn = makeHeaderActionButton(if (isCompactHeight) "⇕+" else "⇕-", "#CBD5E1") {
+            isCompactHeight = !isCompactHeight
+            renderExpandedChatWindow()
+        }
+        sizeToggleBtn = szBtn
+        val minBtn = makeHeaderActionButton("—", "#94A3B8") { renderCollapsedOrb() }
+        val closeBtn = makeHeaderActionButton("✕", "#F87171") { stopSelf() }
+
+        header.addView(titleCol)
+        header.addView(traceBtn)
+        header.addView(copyAllBtn)
+        header.addView(keyBtn)
+        header.addView(scanBtn)
+        header.addView(szBtn)
+        header.addView(minBtn)
+        header.addView(closeBtn)
+        rootCol.addView(header)
+
+        // 2. Collapsible Session Switcher Bar
+        val sesBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setBackgroundColor(Color.parseColor("#FF0F172A"))
+        }
+        sessionBarContainer = sesBar
+        rootCol.addView(sesBar)
+
+        // 3. Collapsible Inline API Key Switcher Bar (switch keys without losing chat!)
+        val keyBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (showKeySwitcher) View.VISIBLE else View.GONE
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setBackgroundColor(Color.parseColor("#FF151E33"))
+        }
+        keySwitcherContainer = keyBar
+        rootCol.addView(keyBar)
+
+        // 4. Scrollable Messages Container
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        val msgList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        scroll.addView(msgList)
+        messagesScroll = scroll
+        messagesContainer = msgList
+        rootCol.addView(scroll)
+
+        // 5. Control strip (Grant-before-Execute mode + Stop button + Copy All shortcut)
+        val ctrlRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setBackgroundColor(Color.parseColor("#FF0D1526"))
+        }
+
+        val autoToggle = TextView(this).apply {
+            text = "⚡ تنفيذ فوري مباشر"
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#34D399"))
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+        }
+        autoExecToggleView = autoToggle
+
+        val memBadge = TextView(this).apply {
+            val memCount = currentSession?.workingMemory?.size ?: 0
+            text = if (memCount > 0) "🧠 ذاكرة ($memCount)" else "✥ اسحب الشريط لتحريك النافذة"
+            textSize = 10f
+            setTextColor(Color.parseColor(if (memCount > 0) "#E8C988" else "#64748B"))
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        attachDragBehavior(memBadge, frame, params)
+
+        val stopBtn = TextView(this).apply {
+            text = "⏹ إيقاف"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#DC2626"))
+                cornerRadius = dp(8).toFloat()
+            }
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            visibility = View.GONE
+            setOnClickListener {
+                stopExecutionNow("تم إيقاف التنفيذ يدوياً.")
+            }
+        }
+        stopJobButton = stopBtn
+
+        ctrlRow.addView(autoToggle)
+        ctrlRow.addView(memBadge)
+        ctrlRow.addView(stopBtn)
+        rootCol.addView(ctrlRow)
+
+        // 6. Input Row
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(8))
+            setBackgroundColor(Color.parseColor("#FF111C31"))
+        }
+
+        val etBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#FF090F1A"))
+            cornerRadius = dp(12).toFloat()
+            setStroke(dp(1), Color.parseColor("#334155"))
+        }
+        val et = EditText(this).apply {
+            hint = "تحاور أو اكتب مهمتك (يعمل على كل المواقع)..."
+            setHintTextColor(Color.parseColor("#64748B"))
+            setTextColor(Color.parseColor("#F8FAFC"))
+            textSize = 12.5f
+            background = etBg
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            maxLines = 3
+            isFocusable = true
+            isFocusableInTouchMode = true
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setOnTouchListener { v, ev ->
